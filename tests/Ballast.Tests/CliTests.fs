@@ -486,6 +486,19 @@ let tests =
             expectRow components "FsApp::Mixed.App" (2, 0, 0, 2, Some 0.0, Some 1.0, Some 0.0, None)
         }
 
+        test "C# and F# projects that reference each other in a chain match their hand-calculated table" {
+            let run = runOnFixture "MixedChain" "MixedChain.slnx" [ "--format"; "json" ]
+
+            Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
+            let components = componentsOf run.Output
+            // Every one of the six CsMiddle classes, Finder and App use Chain.Core, so Ca is 8 only if a C# use
+            // of a record, module, union case, generic union case, exception and interface is each found.
+            expectRow components "FsCore::Chain.Core" (6, 1, 8, 0, Some 0.167, Some 0.0, Some 0.833, None)
+            expectRow components "CsMiddle::Chain.CsMiddle" (6, 0, 2, 6, Some 0.0, Some 0.75, Some 0.25, None)
+            expectRow components "FsMiddle::Chain.FsMiddle" (1, 0, 1, 1, Some 0.0, Some 0.5, Some 0.5, None)
+            expectRow components "CsApp::Chain.CsApp" (1, 0, 0, 1, Some 0.0, Some 1.0, Some 0.0, None)
+        }
+
         test "--help prints usage and succeeds" {
             let run = runCli [ "--help" ]
 

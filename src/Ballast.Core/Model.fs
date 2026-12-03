@@ -41,6 +41,29 @@ type Extraction =
       Edges: Edge list }
 
 module Extraction =
+    /// Points dependencies on classes the F# compiler generates, such as a union's nested case classes,
+    /// back at the declaration that contains them.
+    let resolveGenerated (fsharp: Declaration list) (edges: Edge list) : Edge list =
+        let declared = fsharp |> List.map (fun declaration -> declaration.Key) |> set
+        let assemblies = declared |> Set.map (fun key -> key.Assembly)
+
+        let containerOf (key: DeclarationKey) =
+            match key.Path, key.Path.LastIndexOf '.' with
+            | "global", _ -> None
+            | path, -1 -> Some { key with Path = "global"; Name = path }
+            | path, dot -> Some { key with Path = path.Substring(0, dot); Name = path.Substring(dot + 1) }
+
+        let rec resolve (key: DeclarationKey) =
+            if declared.Contains key then Some key
+            else containerOf key |> Option.bind resolve
+
+        edges
+        |> List.map (fun edge ->
+            if assemblies.Contains edge.To.Assembly then
+                { edge with To = resolve edge.To |> Option.defaultValue edge.To }
+            else
+                edge)
+
     /// Unites extractions. Keeps an edge whose target is declared in any of them, and one whose target
     /// is in an assembly none of them declares, such as a NuGet package, only when includeExternal is set.
     let merge (includeExternal: bool) (extractions: Extraction list) : Extraction =

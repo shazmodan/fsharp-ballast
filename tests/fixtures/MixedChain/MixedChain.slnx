@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="CsApp/CsApp.csproj" />
+  <Project Path="CsMiddle/CsMiddle.csproj" />
+  <Project Path="FsCore/FsCore.fsproj" />
+  <Project Path="FsMiddle/FsMiddle.fsproj" />
+</Solution>

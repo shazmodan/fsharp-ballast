@@ -24,7 +24,7 @@ Not in scope: Visual Basic, cross-language analysis of reflection, and source ge
 | Pipeline shape | Each language produces language-neutral `Declaration` and `Edge` values, then the extractions are merged before `Metrics.calculate` | `Ballast.Core` and the reports stay untouched, and classification moves next to the language that knows the symbols. |
 | Declaration identity | The existing `DeclarationKey`. For C#: assembly name; containing namespace and containing types' `MetadataName`s as `Path`, or `global` when there are none; and `MetadataName` as `Name` | The spike confirmed these keys equal the ones FCS builds for the same C# types (section 8, item 3). |
 | Mixed solutions, F# referencing C# | Compile the referenced C# project with Roslyn to an in-memory, metadata-only assembly, and give it to FCS as a referenced project | Keeps the "restore, never build" promise (spike item 4). |
-| Mixed solutions, C# referencing F# | Not supported at first. Fail with a clear message, and suggest building first or excluding the project | Roslyn needs F# metadata, and producing it means compiling the F# project. Revisit after milestone 14. |
+| Mixed solutions, C# referencing F# | Compile the referenced F# project with FCS (`--refonly`) into a temporary folder, and give it to Roslyn from memory. Done 2026-12-03 | Roslyn needs F# metadata. Compiling to a temporary folder keeps the project's own `bin` and `obj` untouched. |
 | Profile names | Rename the `fsharp` profile to `functional`, keeping `classic`. Decided 2026-11-10 | "fsharp" reads oddly on C# code, and the tool is unpublished, so no scripts depend on the old name. |
 
 ## 3. Architecture changes
@@ -93,7 +93,7 @@ Also:
 
 - **Cross-language keys:** an F# use of a C# type produces a key from FCS (`AccessPath` and `CompiledName`), and the C# declaration produces a key from Roslyn. They must be equal, or the edge is dropped as external. Milestone 14 tests this for namespaced, nested and generic types.
 - **F# referencing C#:** emit the C# project with `EmitOptions(metadataOnly: true)` to a memory stream. Add it to the F# project's referenced projects as a `PEReference` whose `DelayedILModuleReader` is named with the C# reference-assembly path already in the F# `-r:` options. The spike confirmed this works with nothing built.
-- **C# referencing F#:** the C# compilation reports missing metadata, so `ProjectLoader.check` fails with a message naming both projects and suggesting `dotnet build` first or `--exclude`. A later option is to build only the F# projects that C# references.
+- **C# referencing F#:** `ProjectLoader.check` handles projects in dependency order. An F# project that C# needs, directly or through others, is compiled with `--refonly` to a temporary folder. In Roslyn, its image replaces the F# project reference and any out-of-date built file. `Extraction.resolveGenerated` points uses of a union's generated case classes at the union.
 
 ## 7. Milestones
 
@@ -144,6 +144,6 @@ Not tested in the spike, and left to milestones 11 to 14: source generators, `fi
 
 ## 9. Decisions for you
 
-- **C# referencing F#.** Accept a clear failure at first, as planned, or build the referenced F# projects automatically and give up "never builds" for that case.
+- **C# referencing F#.** Decided on 2026-12-03: supported, by compiling the F# project to a temporary folder.
 - **Profile names.** Decided on 2026-11-10: the profiles are `functional` and `classic`.
 - **Tool name.** The tool is called `fsharp-ballast`. Keep it, or rename it once it measures C# too.

@@ -644,7 +644,7 @@ In C#, a type depends on whatever its code names or uses, including base types, 
 
 Dependencies on the .NET libraries and FSharp.Core never count. Dependencies on NuGet packages count only with `--include-external`.
 
-In a mixed solution, an F# project that references a C# project is analysed without building anything, and dependencies across the language boundary count like any other. A C# project that references an F# project is not supported yet and stops the analysis with an error.
+In a mixed solution, F# and C# projects can reference each other in either direction. Nothing is built in your project folders, and dependencies across the language boundary count like any other. When a C# project references an F# project, the F# project is compiled to a temporary file that is deleted afterwards. A use of a union case from C# counts as a use of the union.
 
 ## Options
 
@@ -691,7 +691,6 @@ fsharp-ballast MySolution.sln --fail-on-zone pain --format html --output metrics
 - Effects are found by heuristics, so some pure code is called effectful, such as a pure `let empty () = ...` factory, and some effectful code is missed, such as a call to an effectful library the tool doesn't know. An effect passed in as a function parameter is invisible by design.
 - Effects inside lambdas and local functions count toward the declaration that contains them.
 - In C#, LINQ query syntax (`from … select`) and the `Dispose` call behind a pattern-based `using` create no dependency.
-- A C# project that references an F# project cannot be analysed yet.
 - A C# component's project name is its assembly name, which is normally the same as the project name.
 
 ## License

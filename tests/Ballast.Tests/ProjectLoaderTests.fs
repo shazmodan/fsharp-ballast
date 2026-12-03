@@ -171,15 +171,74 @@ let tests =
                 | other -> failtest $"expected a compilation failure, got {other}")
         }
 
-        test "a C# project that references an F# project is a load failure that names both" {
+        test "a C# project compiles against an F# project without anything being built" {
             withFixture "CSharpUsesFSharp" (fun directory ->
-                match load restoring (Path.Combine(directory, "CSharpUsesFSharp.slnx")) with
-                | Error(ProjectLoadFailed(path, message)) ->
-                    Expect.stringContains path "CsApp.csproj" "the C# project"
-                    Expect.stringContains message "'CsApp'" "names the C# project"
-                    Expect.stringContains message "'FsLib'" "names the F# project"
-                    Expect.stringContains message "not supported" "says why"
-                | other -> failtest $"expected a load failure, got {other}")
+                let solution = Expect.wantOk (load restoring (Path.Combine(directory, "CSharpUsesFSharp.slnx"))) "load"
+                let results = Expect.wantOk (check solution) "check"
+
+                Expect.hasLength results.FSharp 1 "F# results"
+                Expect.equal (results.CSharp |> List.map (fun c -> c.AssemblyName)) [ "CsApp" ] "C# compilations"
+                Expect.isEmpty (Directory.GetFiles(directory, "*.dll", SearchOption.AllDirectories)) "nothing was built")
+        }
+
+        test "a C# project is checked against the F# source, not an out-of-date build" {
+            withFixture "CSharpUsesFSharp" (fun directory ->
+                let solutionFile = Path.Combine(directory, "CSharpUsesFSharp.slnx")
+                use build = System.Diagnostics.Process.Start("dotnet", [ "build"; solutionFile; "-v"; "q" ])
+                build.WaitForExit()
+                Expect.equal build.ExitCode 0 "build"
+
+                File.WriteAllText(Path.Combine(directory, "FsLib", "Lib.fs"), "namespace FsLib\n\ntype Order = { Id: int; Extra: int }\n")
+                let solution = Expect.wantOk (load restoring solutionFile) "load"
+
+                match check solution with
+                | Error(CompilationFailed("CsApp", errors)) -> Expect.stringContains errors.Head "CS7036" "missing argument"
+                | other -> failtest $"expected a compilation failure, got {other}")
+        }
+
+        test "an F# error is reported for the F# project, not the C# project that references it" {
+            withFixture "CSharpUsesFSharp" (fun directory ->
+                File.AppendAllText(Path.Combine(directory, "FsLib", "Lib.fs"), "\nmodule Bad =\n    let x: int = \"text\"\n")
+                let solution = Expect.wantOk (load restoring (Path.Combine(directory, "CSharpUsesFSharp.slnx"))) "load"
+
+                match check solution with
+                | Error(CompilationFailed(project, errors)) ->
+                    Expect.equal project "FsLib" "project"
+                    Expect.stringContains errors.Head "FS0001" "error number"
+                | other -> failtest $"expected a compilation failure, got {other}")
+        }
+
+        test "a C# project can reference an F# test project that is left out of the analysis" {
+            withFixture "CSharpUsesFSharp" (fun directory ->
+                let project = Path.Combine(directory, "FsLib", "FsLib.fsproj")
+                let text = File.ReadAllText project
+                File.WriteAllText(project, text.Replace("<PropertyGroup>", "<PropertyGroup><IsTestProject>true</IsTestProject>"))
+                let solution = Expect.wantOk (load restoring (Path.Combine(directory, "CSharpUsesFSharp.slnx"))) "load"
+                let results = Expect.wantOk (check solution) "check"
+
+                Expect.isEmpty results.FSharp "F# is not analysed"
+                Expect.hasLength results.CSharp 1 "C# compilations")
+        }
+
+        test "a C# project can use an F# project's internals and reference it under an alias" {
+            withFixture "CSharpUsesFSharp" (fun directory ->
+                let write (parts: string list) (text: string) = File.WriteAllText(Path.Combine(directory :: parts |> List.toArray), text)
+
+                write
+                    [ "FsLib"; "Lib.fs" ]
+                    "namespace FsLib\n\n[<assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"CsApp\")>]\ndo ()\n\ntype internal Order = { Id: int }\n"
+
+                let project = Path.Combine(directory, "CsApp", "CsApp.csproj")
+                let text = File.ReadAllText project
+                File.WriteAllText(project, text.Replace("FsLib.fsproj\"", "FsLib.fsproj\" Aliases=\"fs\""))
+
+                write
+                    [ "CsApp"; "App.cs" ]
+                    "extern alias fs;\nnamespace CsApp;\npublic class Service { internal fs::FsLib.Order Make() => new(1); }\n"
+
+                let solution = Expect.wantOk (load restoring (Path.Combine(directory, "CSharpUsesFSharp.slnx"))) "load"
+                let results = Expect.wantOk (check solution) "check"
+                Expect.hasLength results.CSharp 1 "C# compilations")
         }
 
         test "a file that is not a project or solution is a load failure" {
