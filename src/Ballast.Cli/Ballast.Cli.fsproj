@@ -15,8 +15,9 @@
     <RepositoryUrl>https://github.com/shazmodan/fsharp-ballast.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReleaseNotes>The HTML report is wider (1200px) and the plot no longer shows a native browser tooltip. Options and report formats may still change before 1.0.</PackageReleaseNotes>
-    <!-- Run on newer .NET runtimes than the one the tool was built for. -->
-    <RollForward>Major</RollForward>
+    <!-- Run on the newest installed .NET runtime. MSBuild is loaded from the newest SDK into this process,
+         and it cannot run on a runtime older than the SDK. -->
+    <RollForward>LatestMajor</RollForward>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Args.fs" />
