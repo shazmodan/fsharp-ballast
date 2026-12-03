@@ -14,9 +14,13 @@ let analyse (options: AnalyseOptions) (path: string) : Result<ComponentMetrics l
     |> Result.bind (fun solution ->
         check solution
         |> Result.map (fun results ->
+            let fsharp = SymbolExtractor.extract solution results.FSharp
+            let csharp = CSharpExtractor.extract results.CSharp
+
             let merged =
                 Extraction.merge options.IncludeExternal [
-                    SymbolExtractor.extract solution results.FSharp
-                    CSharpExtractor.extract results.CSharp
+                    fsharp
+                    { csharp with Edges = Extraction.resolveGenerated fsharp.Declarations csharp.Edges }
                 ]
+
             Metrics.calculate options.Metrics merged.Declarations merged.Edges))

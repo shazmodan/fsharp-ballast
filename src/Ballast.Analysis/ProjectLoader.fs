@@ -32,9 +32,17 @@ type LoadedSolution =
       CSharpProjects: string list
       /// MSBuild global properties from the options, such as Configuration, for loading C# projects the same way.
       Properties: (string * string) list
-      /// For each C# project, the assembly paths an F# project's -r: options may use for it.
-      CSharpAssemblyPaths: Map<string, string list>
+      /// F# projects left out of the analysis, such as test projects, that a C# project may still reference.
+      UnanalysedFSharp: FSharpProjectOptions list
+      /// For each project, the assembly paths a compiler option may use for it.
+      AssemblyPaths: Map<string, string list>
+      /// For each project, the projects it references directly.
+      References: Map<string, string list>
       Checker: FSharpChecker }
+
+let private pathKey (path: string) = Path.GetFullPath(path).ToLowerInvariant()
+
+let private samePath (a: string) (b: string) = pathKey a = pathKey b
 
 let private restore (path: string) =
     let info = ProcessStartInfo("dotnet", RedirectStandardOutput = true, RedirectStandardError = true)
@@ -74,153 +82,336 @@ let load (options: LoadOptions) (path: string) : Result<LoadedSolution, Analysis
 
         let loader = WorkspaceLoader.Create(tools, globalProperties)
 
-        let loaded =
+        let everything =
             if isProjectFile fullPath then
                 loader.LoadProjects [ fullPath ]
             else
                 loader.LoadSln fullPath
             |> Seq.filter (fun p -> isProjectFile p.ProjectFileName)
-            |> Seq.filter (fun p -> options.IncludeTests || not p.ProjectSdkInfo.IsTestProject)
             |> Seq.toList
+
+        let loaded = everything |> List.filter (fun p -> options.IncludeTests || not p.ProjectSdkInfo.IsTestProject)
 
         // Ionide evaluates an unrestored project without reporting a failure, and RestoreSuccess stays true.
         // Roslyn does not report it either, so this check covers C# projects too.
         let csharp = loaded |> List.filter (fun p -> p.ProjectFileName.EndsWith ".csproj")
-        let nameOf (file: string) = Path.GetFileNameWithoutExtension file
-
-        // Roslyn would need F# metadata, which only building the F# project produces.
-        let csharpUsingFSharp =
-            csharp
-            |> List.tryPick (fun p ->
-                p.ReferencedProjects
-                |> List.tryFind (fun r -> r.ProjectFileName.EndsWith ".fsproj")
-                |> Option.map (fun r -> p.ProjectFileName, r.ProjectFileName))
 
         match loaded |> List.tryFind (fun (p: ProjectOptions) -> not (File.Exists p.ProjectSdkInfo.ProjectAssetsFile)) with
         | Some unrestored ->
             Error(ProjectLoadFailed(unrestored.ProjectFileName, "Project is not restored. Run 'dotnet restore' first."))
         | None when loaded.IsEmpty -> Error(ProjectLoadFailed(fullPath, "No F# or C# projects found."))
-        | None when csharpUsingFSharp.IsSome ->
-            let csproj, fsproj = csharpUsingFSharp.Value
-
-            Error(
-                ProjectLoadFailed(
-                    csproj,
-                    $"C# project '{nameOf csproj}' references F# project '{nameOf fsproj}'. C# code that depends on F# projects is not supported yet."
-                )
-            )
         | None ->
-            let fsharp = loaded |> List.filter (fun p -> p.ProjectFileName.EndsWith ".fsproj")
-            let projects = FCS.mapManyOptions fsharp |> Seq.toList
+            let isAnalysed (project: FSharpProjectOptions) =
+                loaded |> List.exists (fun p -> samePath p.ProjectFileName project.ProjectFileName)
+
+            let projects, unanalysed =
+                everything
+                |> List.filter (fun p -> p.ProjectFileName.EndsWith ".fsproj")
+                |> FCS.mapManyOptions
+                |> Seq.toList
+                |> List.partition isAnalysed
+
+            let byProject (value: ProjectOptions -> string list) =
+                everything |> List.map (fun p -> pathKey p.ProjectFileName, value p) |> Map.ofList
 
             Ok
                 { Projects = projects
                   CSharpProjects = csharp |> List.map (fun p -> p.ProjectFileName)
                   Properties = globalProperties
-                  CSharpAssemblyPaths =
-                    csharp
-                    |> List.map (fun p -> p.ProjectFileName, [ p.TargetPath; yield! Option.toList p.TargetRefPath ])
-                    |> Map.ofList
-                  Checker = FSharpChecker.Create(projectCacheSize = max 1 projects.Length) }
+                  UnanalysedFSharp = unanalysed
+                  AssemblyPaths = byProject (fun p -> p.TargetPath :: Option.toList p.TargetRefPath)
+                  References = byProject (fun p -> p.ReferencedProjects |> List.map (fun r -> r.ProjectFileName))
+                  Checker = FSharpChecker.Create(projectCacheSize = max 1 (projects.Length + unanalysed.Length)) }
 
 type CheckedSolution =
     { FSharp: FSharpCheckProjectResults list
       CSharp: Compilation list }
 
-let private checkCSharp (solution: LoadedSolution) : Result<Compilation list, AnalysisError> =
-    if solution.CSharpProjects.IsEmpty then
-        Ok []
-    else
-        // Disposing the workspace stops its build host; the compilations stay usable.
-        use workspace = MSBuildWorkspace.Create(dict solution.Properties)
+/// Metadata of one project, which projects in the other language compile against.
+type private Image =
+    { Bytes: byte[]
+      /// A copy on disk, for the F# compiler, which reads -r: options from files.
+      File: Lazy<string>
+      Reference: PortableExecutableReference }
 
-        let describe (diagnostic: Diagnostic) =
-            let span = diagnostic.Location.GetLineSpan()
-            let position = span.StartLinePosition
-            $"{Path.GetFileName span.Path}({position.Line + 1},{position.Character}): {diagnostic.Id}: {diagnostic.GetMessage()}"
+let private createImage (directory: string) (assemblyFile: string) (bytes: byte[]) =
+    { Bytes = bytes
+      // Two projects can share an assembly name, so each image has its own folder.
+      File =
+        lazy
+            (let folder = Directory.CreateDirectory(Path.Combine(directory, Guid.NewGuid().ToString "N"))
+             let file = Path.Combine(folder.FullName, assemblyFile)
+             File.WriteAllBytes(file, bytes)
+             file)
+      Reference = MetadataReference.CreateFromImage bytes }
 
-        // Opening a project also opens the projects it references, so reuse those.
-        let openProject (path: string) =
-            match
-                workspace.CurrentSolution.Projects
-                |> Seq.tryFind (fun p -> String.Equals(p.FilePath, path, StringComparison.OrdinalIgnoreCase))
-            with
-            | Some project -> project
-            | None -> workspace.OpenProjectAsync(path).Result
+let private referencePath (option: string) =
+    if option.StartsWith "-r:" then Some(option.Substring 3) else None
 
-        let rec compileAll compilations remaining =
-            match remaining with
-            | [] -> Ok(List.rev compilations)
-            | (path: string) :: rest ->
-                match (try Ok(openProject path) with e -> Error(e.GetBaseException().Message)) with
-                | Error message -> Error(ProjectLoadFailed(path, message))
-                | Ok project ->
-                    let compilation = project.GetCompilationAsync().Result
+let private describeFSharp (diagnostic: FSharpDiagnostic) =
+    let range = diagnostic.Range
+    let file = Path.GetFileName range.FileName
+    $"{file}({range.StartLine},{range.StartColumn}): {diagnostic.ErrorNumberText}: {diagnostic.Message}"
 
-                    match compilation.GetDiagnostics() |> Seq.filter (fun d -> d.Severity = DiagnosticSeverity.Error) |> Seq.toList with
-                    | [] -> compileAll (compilation :: compilations) rest
-                    | errors -> Error(CompilationFailed(project.Name, errors |> List.map describe))
+let private describeCSharp (diagnostic: Diagnostic) =
+    let span = diagnostic.Location.GetLineSpan()
+    let position = span.StartLinePosition
+    $"{Path.GetFileName span.Path}({position.Line + 1},{position.Character}): {diagnostic.Id}: {diagnostic.GetMessage()}"
 
-        compileAll [] solution.CSharpProjects
+let private errorsOf (project: FSharpProjectOptions) (diagnostics: FSharpDiagnostic seq) =
+    match diagnostics |> Seq.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error) |> Seq.toList with
+    | [] -> Ok()
+    | errors ->
+        let name = Path.GetFileNameWithoutExtension project.ProjectFileName
+        Error(CompilationFailed(name, errors |> List.map describeFSharp))
 
-let private checkFSharp (solution: LoadedSolution) : Result<FSharpCheckProjectResults list, AnalysisError> =
-    let describe (diagnostic: FSharpDiagnostic) =
-        let range = diagnostic.Range
-        let file = Path.GetFileName range.FileName
-        $"{file}({range.StartLine},{range.StartColumn}): {diagnostic.ErrorNumberText}: {diagnostic.Message}"
+/// Options that write extra files, or read files that only a build creates. Metadata needs none of them.
+let private isDroppedOption (option: string) =
+    option = "-g"
+    || [ "-o:"; "--out:"; "--refout:"; "--doc:"; "--pdb:"; "--debug"; "--embed"; "--sourcelink:"; "--sig:"
+         "--resource:"; "--linkresource:"; "--win32res:"; "--win32icon:"; "--win32manifest:" ]
+       |> List.exists option.StartsWith
 
-    let rec checkAll checkedProjects remaining =
-        match remaining with
-        | [] -> Ok(List.rev checkedProjects)
-        | (project: FSharpProjectOptions) :: rest ->
-            let results = solution.Checker.ParseAndCheckProject project |> Async.RunSynchronously
+/// Compiles an F# project to a metadata-only assembly in a temporary folder, leaving its own folders alone.
+let private compileFSharp (checker: FSharpChecker) directory (images: Map<string, Image>) (project: FSharpProjectOptions) outputFile =
+    let folder = Directory.CreateDirectory(Path.Combine(directory, Guid.NewGuid().ToString "N"))
+    let output = Path.Combine(folder.FullName, outputFile)
 
-            // HasCriticalErrors stays false for ordinary type errors, so read the diagnostics.
-            match results.Diagnostics |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error) with
-            | [||] -> checkAll (results :: checkedProjects) rest
-            | errors ->
-                let name = Path.GetFileNameWithoutExtension project.ProjectFileName
-                Error(CompilationFailed(name, errors |> Array.map describe |> Array.toList))
+    let options =
+        project.OtherOptions
+        |> Array.filter (isDroppedOption >> not)
+        |> Array.map (fun option ->
+            match referencePath option |> Option.bind (fun path -> images.TryFind(pathKey path)) with
+            | Some image -> "-r:" + image.File.Value
+            | None -> option)
 
-    checkAll [] solution.Projects
+    let arguments = [| "fsc.exe"; $"-o:{output}"; "--refonly"; yield! options; yield! project.SourceFiles |]
+    let diagnostics, failure = checker.Compile arguments |> Async.RunSynchronously
 
-/// Metadata-only images of the C# compilations, under every path an F# -r: option may use for them.
-let private metadataImages (solution: LoadedSolution) (compilations: Compilation list) =
-    List.zip solution.CSharpProjects compilations
-    |> List.collect (fun (project, compilation) ->
-        use stream = new MemoryStream()
-        compilation.Emit(stream, options = EmitOptions(metadataOnly = true)) |> ignore
-        let bytes = stream.ToArray()
-        solution.CSharpAssemblyPaths[project] |> List.map (fun path -> path, bytes))
+    errorsOf project diagnostics
+    |> Result.bind (fun () ->
+        match failure with
+        | Some error -> Error(ProjectLoadFailed(project.ProjectFileName, error.Message))
+        | None -> Ok(createImage directory outputFile (File.ReadAllBytes output)))
 
-/// Hands FCS the C# metadata from memory, under the path its -r: option already names, so nothing is built.
-let private withCSharpReferences (images: (string * byte[]) list) (project: FSharpProjectOptions) =
-    let stamp = DateTime.UtcNow
+/// Hands FCS metadata from memory, under the path its -r: option already names, so nothing is built.
+/// Referenced F# projects get the same treatment, because FCS type-checks those too.
+let rec private withImages (stamp: DateTime) (images: Map<string, Image>) (project: FSharpProjectOptions) : FSharpProjectOptions =
+    let referenced =
+        project.ReferencedProjects
+        |> Array.map (function
+            | FSharpReferencedProject.FSharpReference(output, options) ->
+                FSharpReferencedProject.FSharpReference(output, withImages stamp images options)
+            | other -> other)
+
+    let covered = referenced |> Array.map (fun r -> pathKey r.OutputFile) |> set
 
     let references =
         project.OtherOptions
-        |> Array.choose (fun option -> if option.StartsWith "-r:" then Some(option.Substring 3) else None)
+        |> Array.choose referencePath
+        |> Array.filter (fun path -> not (covered.Contains(pathKey path)))
         |> Array.choose (fun path ->
-            images
-            |> List.tryFind (fun (imagePath, _) -> String.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase))
-            |> Option.map (fun (_, bytes) ->
+            images.TryFind(pathKey path)
+            |> Option.map (fun image ->
                 FSharpReferencedProject.PEReference(
                     (fun () -> stamp),
-                    DelayedILModuleReader(path, fun _ -> Some(new MemoryStream(bytes) :> Stream))
+                    DelayedILModuleReader(path, fun _ -> Some(new MemoryStream(image.Bytes) :> Stream))
                 )))
 
-    if references.Length = 0 then
-        project
-    else
-        { project with ReferencedProjects = Array.append project.ReferencedProjects references }
+    { project with ReferencedProjects = Array.append referenced references }
 
-/// Compiles the C# projects with Roslyn, then type-checks the F# projects with FCS against the C# metadata,
-/// failing on the first errors.
+/// Every project a project references, directly or through others.
+let private allReferences (solution: LoadedSolution) (project: string) =
+    let rec visit (seen: Set<string>) (project: string) : Set<string> =
+        solution.References
+        |> Map.tryFind (pathKey project)
+        |> Option.defaultValue []
+        |> List.map pathKey
+        |> List.fold (fun (seen: Set<string>) next -> if seen.Contains next then seen else visit (seen.Add next) next) seen
+
+    visit Set.empty project
+
+/// Projects ordered so that each comes after the ones it references, and otherwise as given.
+let private inDependencyOrder (solution: LoadedSolution) (projects: string list) =
+    let rec visit (ordered: string list, seen: Set<string>) (project: string) =
+        if seen.Contains project then
+            ordered, seen
+        else
+            let references = solution.References |> Map.tryFind project |> Option.defaultValue [] |> List.map pathKey
+            let ordered, seen = references |> List.fold visit (ordered, seen.Add project)
+            project :: ordered, seen
+
+    projects |> List.map pathKey |> List.fold visit ([], Set.empty) |> fst |> List.rev
+
+/// Roslyn lists a referenced F# project but cannot compile it, so its metadata image takes its place.
+let private withFSharpReferences (images: (string list * Image) list) (project: Project) : Project =
+    let solution = project.Solution
+
+    let isFSharp (reference: Microsoft.CodeAnalysis.ProjectReference) =
+        match solution.GetProject reference.ProjectId with
+        | null -> false
+        | referenced -> referenced.Language = LanguageNames.FSharp
+
+    let replaced = project.ProjectReferences |> Seq.filter isFSharp |> Seq.toList
+
+    let aliasesOf (paths: string list) =
+        replaced
+        |> List.tryFind (fun reference ->
+            let file = solution.GetProject(reference.ProjectId).OutputFilePath
+            not (isNull file) && List.contains (pathKey file) paths)
+        |> Option.map (fun reference -> reference.Aliases)
+
+    // An F# project that has been built is also referenced by file, which may be out of date.
+    let isStale (reference: MetadataReference) =
+        match reference with
+        | :? PortableExecutableReference as file when not (isNull file.FilePath) ->
+            images |> List.exists (fun (paths, _) -> List.contains (pathKey file.FilePath) paths)
+        | _ -> false
+
+    let kept = project.MetadataReferences |> Seq.filter (isStale >> not)
+
+    let added =
+        images
+        |> List.map (fun (paths, image) ->
+            match aliasesOf paths with
+            | Some aliases -> image.Reference.WithAliases aliases :> MetadataReference
+            | None -> image.Reference)
+
+    let withoutProjects = replaced |> List.fold (fun (p: Project) reference -> p.RemoveProjectReference reference) project
+    withoutProjects.WithMetadataReferences(Seq.append kept added)
+
+let private openCSharp (workspace: MSBuildWorkspace) (paths: string list) =
+    // Opening a project also opens the projects it references, so reuse those.
+    let openProject (path: string) =
+        match
+            workspace.CurrentSolution.Projects
+            |> Seq.tryFind (fun p -> not (isNull p.FilePath) && samePath p.FilePath path)
+        with
+        | Some project -> project.Id
+        | None -> workspace.OpenProjectAsync(path).Result.Id
+
+    let rec openAll opened remaining =
+        match remaining with
+        | [] -> Ok(Map.ofList opened)
+        | path :: rest ->
+            match (try Ok(openProject path) with e -> Error(e.GetBaseException().Message)) with
+            | Error message -> Error(ProjectLoadFailed(path, message))
+            | Ok id -> openAll ((pathKey path, id) :: opened) rest
+
+    openAll [] paths
+
+/// What has been checked so far, by project path key.
+type private Progress =
+    { Roslyn: Solution option
+      Compilations: Map<string, Compilation>
+      Results: Map<string, FSharpCheckProjectResults>
+      /// Metadata by project.
+      ProjectImages: Map<string, Image>
+      /// The same metadata under every assembly path a compiler option may use for it.
+      PathImages: Map<string, Image> }
+
+let private checkIn (directory: string) (solution: LoadedSolution) (roslyn: Solution option) (csharpIds: Map<string, ProjectId>) =
+    let stamp = DateTime.UtcNow
+    let analysedFSharp = solution.Projects |> List.map (fun p -> pathKey p.ProjectFileName, p) |> Map.ofList
+    let unanalysedFSharp = solution.UnanalysedFSharp |> List.map (fun p -> pathKey p.ProjectFileName, p) |> Map.ofList
+
+    let csharpReferences =
+        solution.CSharpProjects |> List.map (allReferences solution) |> Set.unionMany
+
+    let pathsOf project = solution.AssemblyPaths[project] |> List.map pathKey
+
+    let addImage project image progress =
+        { progress with
+            ProjectImages = progress.ProjectImages.Add(project, image)
+            PathImages = pathsOf project |> List.fold (fun images path -> images.Add(path, image)) progress.PathImages }
+
+    let assemblyFile project = Path.GetFileName solution.AssemblyPaths[project].Head
+
+    let checkCSharp progress project =
+        let images =
+            allReferences solution project
+            |> Set.toList
+            |> List.filter (fun reference -> reference.EndsWith ".fsproj")
+            |> List.choose (fun reference ->
+                progress.ProjectImages.TryFind reference |> Option.map (fun image -> pathsOf reference, image))
+
+        // Later projects must see this one with its F# references, so the changed solution is carried on.
+        let roslynProject = progress.Roslyn.Value.GetProject csharpIds[project]
+
+        let roslynProject =
+            if images.IsEmpty then roslynProject else withFSharpReferences images roslynProject
+
+        let compilation = roslynProject.GetCompilationAsync().Result
+
+        match compilation.GetDiagnostics() |> Seq.filter (fun d -> d.Severity = DiagnosticSeverity.Error) |> Seq.toList with
+        | [] ->
+            use stream = new MemoryStream()
+            compilation.Emit(stream, options = EmitOptions(metadataOnly = true)) |> ignore
+
+            { progress with
+                Roslyn = Some roslynProject.Solution
+                Compilations = progress.Compilations.Add(project, compilation) }
+            |> addImage project (createImage directory (assemblyFile project) (stream.ToArray()))
+            |> Ok
+        | errors -> Error(CompilationFailed(roslynProject.Name, errors |> List.map describeCSharp))
+
+    let checkFSharp progress project (options: FSharpProjectOptions) =
+        let options = withImages stamp progress.PathImages options
+
+        let checkedProgress =
+            if analysedFSharp.ContainsKey project then
+                let results = solution.Checker.ParseAndCheckProject options |> Async.RunSynchronously
+
+                // HasCriticalErrors stays false for ordinary type errors, so read the diagnostics.
+                errorsOf options results.Diagnostics
+                |> Result.map (fun () -> { progress with Results = progress.Results.Add(project, results) })
+            else
+                Ok progress
+
+        checkedProgress
+        |> Result.bind (fun progress ->
+            if csharpReferences.Contains project then
+                compileFSharp solution.Checker directory progress.PathImages options (assemblyFile project)
+                |> Result.map (fun image -> addImage project image progress)
+            else
+                Ok progress)
+
+    let step progress project =
+        match analysedFSharp.TryFind project |> Option.orElse (unanalysedFSharp.TryFind project) with
+        | Some options -> checkFSharp progress project options
+        | None when csharpIds.ContainsKey project -> checkCSharp progress project
+        | None -> Ok progress
+
+    let start =
+        { Roslyn = roslyn
+          Compilations = Map.empty
+          Results = Map.empty
+          ProjectImages = Map.empty
+          PathImages = Map.empty }
+
+    solution.CSharpProjects @ (solution.Projects |> List.map (fun p -> p.ProjectFileName))
+    |> inDependencyOrder solution
+    |> List.fold (fun progress project -> progress |> Result.bind (fun progress -> step progress project)) (Ok start)
+    |> Result.map (fun progress ->
+        { FSharp = solution.Projects |> List.map (fun p -> progress.Results[pathKey p.ProjectFileName])
+          CSharp = solution.CSharpProjects |> List.map (fun p -> progress.Compilations[pathKey p]) })
+
+/// Checks each project after the ones it references, with Roslyn for C# and FCS for F#, failing on the first errors.
+/// Where nothing else decides the order, C# comes first.
 let check (solution: LoadedSolution) : Result<CheckedSolution, AnalysisError> =
-    checkCSharp solution
-    |> Result.bind (fun csharp ->
-        let images = metadataImages solution csharp
-        let projects = solution.Projects |> List.map (withCSharpReferences images)
+    let directory = Directory.CreateTempSubdirectory "ballast-"
 
-        checkFSharp { solution with Projects = projects }
-        |> Result.map (fun fsharp -> { FSharp = fsharp; CSharp = csharp }))
+    try
+        if solution.CSharpProjects.IsEmpty then
+            checkIn directory.FullName solution None Map.empty
+        else
+            // Disposing the workspace stops its build host; the compilations stay usable.
+            use workspace = MSBuildWorkspace.Create(dict solution.Properties)
+
+            openCSharp workspace solution.CSharpProjects
+            |> Result.bind (fun ids -> checkIn directory.FullName solution (Some workspace.CurrentSolution) ids)
+    finally
+        try
+            directory.Delete true
+        with _ ->
+            ()
