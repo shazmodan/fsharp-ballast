@@ -4,7 +4,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>fsharp-ballast</ToolCommandName>
     <PackageId>fsharp-ballast</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Description>Measures Abstractness, Instability, Distance from the Main Sequence and effectfulness for F# and C# projects and solutions.</Description>
     <PackageTags>fsharp;csharp;metrics;architecture;coupling;static-analysis</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -14,7 +14,7 @@
     <PackageProjectUrl>https://github.com/shazmodan/fsharp-ballast</PackageProjectUrl>
     <RepositoryUrl>https://github.com/shazmodan/fsharp-ballast.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageReleaseNotes>The HTML report is wider (1200px) and the plot no longer shows a native browser tooltip. Options and report formats may still change before 1.0.</PackageReleaseNotes>
+    <PackageReleaseNotes>C# projects that reference F# projects can now be analysed. The tool runs on the newest installed .NET runtime, which fixes a crash when both .NET 10 and the .NET 11 SDK are installed. Options and report formats may still change before 1.0.</PackageReleaseNotes>
     <!-- Run on the newest installed .NET runtime. MSBuild is loaded from the newest SDK into this process,
          and it cannot run on a runtime older than the SDK. -->
     <RollForward>LatestMajor</RollForward>
