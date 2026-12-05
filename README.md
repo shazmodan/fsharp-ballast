@@ -52,6 +52,30 @@ EffectZones::Fixture.App     1   0   0   1  0.000  1.000  0.000  1.000  0.000
 
 After the summary, the table lists recommendations: general guidance on moving toward the main sequence, then advice for each component beyond the distance threshold, furthest first. The HTML report has the same section. CSV ends each row with an `advice` column, empty for components that need none, and JSON ends with a `recommendations` object holding the guidance and the advice for each component. Pass `--no-recommendations` to leave all of it out.
 
+## Options
+
+| Option | Effect |
+| --- | --- |
+| `--level project\|namespace\|module` | What counts as a component. Default: `namespace` |
+| `--profile functional\|classic` | What counts as abstract. Default: `functional` |
+| `--format table\|json\|csv\|html` | Report format. Default: `table` |
+| `--output <file>` | Write the report to a file instead of the console |
+| `--include-tests` | Include test projects, which are left out by default |
+| `--include-external` | Count dependencies on NuGet packages as coupling |
+| `--exclude <glob>` | Leave matching components out of the report. Repeatable |
+| `--configuration <name>` | Build configuration to analyse. Default: `Debug` |
+| `--framework <tfm>` | Target framework to analyse. Default: the project's first |
+| `--no-restore` | Do not run `dotnet restore` first |
+| `--distance-threshold <0..1>` | Distance beyond which a component gets a zone. Default: `0.5` |
+| `--max-distance <0..1>` | Exit with code 1 if any component's distance exceeds this |
+| `--effect-threshold <0..1>` | Under the `functional` profile, effectfulness beyond which a stable concrete component is in the Zone of Pain. Default: `0.25` |
+| `--fail-on-zone pain\|uselessness` | Exit with code 1 if any component is in this zone. Repeatable |
+| `--no-recommendations` | Leave the recommendations out of the report: the section in `table` and `html`, the `advice` column in `csv` and the `recommendations` object in `json` |
+
+Test projects are recognised by the MSBuild `IsTestProject` property, which `Microsoft.NET.Test.Sdk` sets. A test project without it is analysed unless you exclude it. `--exclude` only hides components from the report: their dependencies still count in other components' numbers.
+
+The HTML report is a single self-contained page with a plot of every component against the main sequence, recommendations for each component beyond the distance threshold, and the full table. It works offline and in light or dark mode.
+
 ## Building from source
 
 To try the latest code, or a change of your own, before it is released, clone the repository, pack the tool and install it from the local package. Building needs the .NET 10 SDK.
@@ -645,30 +669,6 @@ In C#, a type depends on whatever its code names or uses, including base types, 
 Dependencies on the .NET libraries and FSharp.Core never count. Dependencies on NuGet packages count only with `--include-external`.
 
 In a mixed solution, F# and C# projects can reference each other in either direction. Nothing is built in your project folders, and dependencies across the language boundary count like any other. When a C# project references an F# project, the F# project is compiled to a temporary file that is deleted afterwards. A use of a union case from C# counts as a use of the union.
-
-## Options
-
-| Option | Effect |
-| --- | --- |
-| `--level project\|namespace\|module` | What counts as a component. Default: `namespace` |
-| `--profile functional\|classic` | What counts as abstract. Default: `functional` |
-| `--format table\|json\|csv\|html` | Report format. Default: `table` |
-| `--output <file>` | Write the report to a file instead of the console |
-| `--include-tests` | Include test projects, which are left out by default |
-| `--include-external` | Count dependencies on NuGet packages as coupling |
-| `--exclude <glob>` | Leave matching components out of the report. Repeatable |
-| `--configuration <name>` | Build configuration to analyse. Default: `Debug` |
-| `--framework <tfm>` | Target framework to analyse. Default: the project's first |
-| `--no-restore` | Do not run `dotnet restore` first |
-| `--distance-threshold <0..1>` | Distance beyond which a component gets a zone. Default: `0.5` |
-| `--max-distance <0..1>` | Exit with code 1 if any component's distance exceeds this |
-| `--effect-threshold <0..1>` | Under the `functional` profile, effectfulness beyond which a stable concrete component is in the Zone of Pain. Default: `0.25` |
-| `--fail-on-zone pain\|uselessness` | Exit with code 1 if any component is in this zone. Repeatable |
-| `--no-recommendations` | Leave the recommendations out of the report: the section in `table` and `html`, the `advice` column in `csv` and the `recommendations` object in `json` |
-
-Test projects are recognised by the MSBuild `IsTestProject` property, which `Microsoft.NET.Test.Sdk` sets. A test project without it is analysed unless you exclude it. `--exclude` only hides components from the report: their dependencies still count in other components' numbers.
-
-The HTML report is a single self-contained page with a plot of every component against the main sequence, recommendations for each component beyond the distance threshold, and the full table. It works offline and in light or dark mode.
 
 ## Use in CI
 
