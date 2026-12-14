@@ -22,7 +22,8 @@ let report profile (rows: ComponentMetrics list) : Reports.Report =
       Profile = profile
       DistanceThreshold = 0.5
       Components = rows
-      Summary = Metrics.summarize rows }
+      Summary = Metrics.summarize rows
+      Source = None }
 
 /// The recommendations section of the page, so a test does not match text elsewhere.
 let recommendations (page: string) =

@@ -22,8 +22,13 @@ type ZoneOption =
     | Pain
     | Uselessness
 
+[<RequireQualifiedAccess>]
+type PublishMethodOption =
+    | Put
+    | Post
+
 type Arguments =
-    | [<MainCommand; ExactlyOnce>] Path of path: string
+    | [<MainCommand; Unique>] Path of path: string
     | Level of level: LevelOption
     | Profile of profile: ProfileOption
     | Format of format: ReportFormat
@@ -39,6 +44,14 @@ type Arguments =
     | Effect_Threshold of threshold: float
     | Fail_On_Zone of zone: ZoneOption
     | No_Recommendations
+    | Ado_Url of url: string
+    | [<CustomCommandLine("--filter")>] Repo_Filter of file: string
+    | Output_Dir of dir: string
+    | Publish_Url of template: string
+    | Publish_Method of method: PublishMethodOption
+    | Token_Env of name: string
+    | Publish_Token_Env of name: string
+    | Work_Dir of dir: string
 
     interface IArgParserTemplate with
         member this.Usage =
@@ -60,3 +73,14 @@ type Arguments =
                 "under the functional profile, effectfulness beyond which a stable concrete component is in the Zone of Pain, 0 to 1 (default: 0.25)."
             | Fail_On_Zone _ -> "exit with code 1 if any component is in this zone: pain or uselessness. Repeatable."
             | No_Recommendations -> "leave the recommendations out of the report: the section in table and html, the advice column in csv and the recommendations object in json."
+            | Ado_Url _ ->
+                "Azure DevOps mode: analyse every solution in the repositories under this collection or project URL instead of a path."
+            | Repo_Filter _ ->
+                "with --ado-url, analyse only the repositories this JSON filter names (default: ./repos.json when it exists)."
+            | Output_Dir _ -> "with --ado-url, write each report to <dir>/<project>/<repo>/<solution>.json."
+            | Publish_Url _ ->
+                "with --ado-url, send each JSON report to this http(s) URL; {project}, {repo}, {solution} and {commit} are filled in."
+            | Publish_Method _ -> "with --publish-url, the HTTP method: put or post (default: put)."
+            | Token_Env _ -> "with --ado-url, the environment variable that holds the personal access token (default: BALLAST_PAT)."
+            | Publish_Token_Env _ -> "with --publish-url, the environment variable that holds the token for the URL (default: the clone token)."
+            | Work_Dir _ -> "with --ado-url, clone into this folder and keep the clones (default: a temporary folder, deleted afterwards)."

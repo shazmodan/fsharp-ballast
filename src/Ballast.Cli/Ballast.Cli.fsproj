@@ -21,8 +21,14 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Args.fs" />
+    <Compile Include="Names.fs" />
     <Compile Include="Reports.fs" />
     <Compile Include="HtmlReport.fs" />
+    <Compile Include="Publish.fs" />
+    <Compile Include="AzureDevOps.fs" />
+    <Compile Include="Filter.fs" />
+    <Compile Include="Git.fs" />
+    <Compile Include="Batch.fs" />
     <Compile Include="Cli.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

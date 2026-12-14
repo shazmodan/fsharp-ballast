@@ -7,12 +7,25 @@ open System.Text.Encodings.Web
 open System.Text.Json
 open Ballast.Core
 
+/// Where a batch-mode report came from.
+type Source =
+    { Project: string
+      Repository: string
+      Url: string
+      Branch: string
+      Commit: string
+      /// The analysed solution or project, relative to the repository root.
+      Solution: string
+      AnalysedAt: DateTimeOffset }
+
 type Report =
     { Level: string
       Profile: string
       DistanceThreshold: float
       Components: ComponentMetrics list
-      Summary: Metrics.Summary }
+      Summary: Metrics.Summary
+      /// The repository the report came from, in batch mode only.
+      Source: Source option }
 
 let private rounded (value: float) = Math.Round(value, 3)
 
@@ -207,6 +220,20 @@ let json (withRecommendations: bool) (report: Report) : string =
         | None -> writer.WriteNull name
 
     writer.WriteStartObject()
+
+    match report.Source with
+    | Some source ->
+        writer.WriteStartObject "source"
+        writer.WriteString("project", source.Project)
+        writer.WriteString("repository", source.Repository)
+        writer.WriteString("url", source.Url)
+        writer.WriteString("branch", source.Branch)
+        writer.WriteString("commit", source.Commit)
+        writer.WriteString("solution", source.Solution)
+        writer.WriteString("analysedAt", source.AnalysedAt.ToString("yyyy-MM-ddTHH:mm:sszzz", Globalization.CultureInfo.InvariantCulture))
+        writer.WriteEndObject()
+    | None -> ()
+
     writer.WriteString("level", report.Level)
     writer.WriteString("profile", report.Profile)
     writer.WriteStartArray "components"
