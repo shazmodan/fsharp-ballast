@@ -21,7 +21,9 @@ type Options =
 type Summary =
     { Components: int
       MeanDistance: float option
-      Isolated: int }
+      Isolated: int
+      /// See balanceScore.
+      BalanceScore: int option }
 
 let private componentName level (declaration: Declaration) =
     match level with
@@ -77,6 +79,18 @@ let calculate (options: Options) (declarations: Declaration list) (edges: Edge l
                 else None
             | _ -> None
 
+        // Pure stable concrete code is not a problem under the functional profile, so its distance only
+        // counts as far as it is effectful, in full once E reaches the effect threshold.
+        let penalty =
+            match options.Profile, a, i, d, e with
+            | Profile.Functional, Some a, Some i, Some d, Some e when a < 0.5 && i < 0.5 ->
+                let share =
+                    if options.EffectThreshold <= 0.0 then (if e > 0.0 then 1.0 else 0.0)
+                    else min 1.0 (e / options.EffectThreshold)
+
+                Some(d * share)
+            | _ -> d
+
         { Name = name
           Nc = nc
           Na = na
@@ -87,11 +101,26 @@ let calculate (options: Options) (declarations: Declaration list) (edges: Edge l
           D = d
           E = e
           DataShare = dataShare
-          Zone = zone })
+          Zone = zone
+          Penalty = penalty })
+
+/// 100 times one minus the components' penalties averaged over their counted declarations, rounded; None
+/// when no component has a penalty.
+let balanceScore (components: ComponentMetrics list) : int option =
+    let weighted = components |> List.choose (fun c -> c.Penalty |> Option.map (fun p -> float c.Nc, p))
+    let weight = weighted |> List.sumBy fst
+
+    if weight = 0.0 then
+        None
+    else
+        let penalty = (weighted |> List.sumBy (fun (w, p) -> w * p)) / weight
+        let score = int (System.Math.Round(100.0 * (1.0 - penalty), System.MidpointRounding.AwayFromZero))
+        Some(max 0 (min 100 score))
 
 let summarize (components: ComponentMetrics list) : Summary =
     let distances = components |> List.choose (fun c -> c.D)
 
     { Components = components.Length
       MeanDistance = if distances.IsEmpty then None else Some(List.average distances)
-      Isolated = components |> List.filter (fun c -> c.I.IsNone) |> List.length }
+      Isolated = components |> List.filter (fun c -> c.I.IsNone) |> List.length
+      BalanceScore = balanceScore components }

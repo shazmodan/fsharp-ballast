@@ -45,7 +45,7 @@ EffectZones::Fixture.Pure    2   0   1   0  0.000  0.000  1.000  0.000  0.500
 EffectZones::Fixture.Store   2   0   1   0  0.000  0.000  1.000  1.000  0.000  pain
 EffectZones::Fixture.App     1   0   0   1  0.000  1.000  0.000  1.000  0.000
 
-3 components, mean distance 0.667, 0 isolated
+3 components, mean distance 0.667, 0 isolated, balance score 60/100
 ```
 
 `Pure` and `Store` are both stable and concrete, but only `Store` has side effects, so only `Store` is in the Zone of Pain.
@@ -70,6 +70,7 @@ After the summary, the table lists recommendations: general guidance on moving t
 | `--max-distance <0..1>` | Exit with code 1 if any component's distance exceeds this |
 | `--effect-threshold <0..1>` | Under the `functional` profile, effectfulness beyond which a stable concrete component is in the Zone of Pain. Default: `0.25` |
 | `--fail-on-zone pain\|uselessness` | Exit with code 1 if any component is in this zone. Repeatable |
+| `--min-score <0..100>` | Exit with code 1 if the [balance score](#balance-score) is below this. A report with no score, because no component has a defined distance, passes |
 | `--no-recommendations` | Leave the recommendations out of the report: the section in `table` and `html`, the `advice` column in `csv` and the `recommendations` object in `json` |
 
 Test projects are recognised by the MSBuild `IsTestProject` property, which `Microsoft.NET.Test.Sdk` sets. A test project without it is analysed unless you exclude it. `--exclude` only hides components from the report: their dependencies still count in other components' numbers.
@@ -148,6 +149,22 @@ D = |A + I - 1|
 ```
 
 D runs from 0, on the line, to 1, in one of the two corners furthest from it. A low mean distance across a code base means its components are generally balanced. A high D on one component points to a design worth looking at, and which side of the line it is on says what kind of problem it is.
+
+### Balance score
+
+The balance score sums the distances up as one number from 0 to 100, where 100 means every component is on the main sequence. It is shown after the summary, as `balanceScore` in JSON, and in the HTML report's subtitle.
+
+```
+score = round(100 × (1 − Σ(Nc × penalty) / ΣNc))
+```
+
+- A component's **penalty** is its distance D, with one exception. Under the `functional` profile, a stable, concrete component (A and I both below 0.5) is only a problem if it has side effects, as in [the Zone of Pain](#the-zone-of-pain). So its D is scaled by `E / --effect-threshold`, up to 1. Pure stable code costs nothing, and code whose effectfulness reaches the threshold costs its whole distance.
+- Each component counts as much as the declarations it holds, Nc, so a namespace with one type does not weigh as much as one with two hundred.
+- Components with an undefined distance are left out. Without any, the score is `-`.
+
+In the example under [Usage](#usage), `Pure` costs nothing because it has no effects, `Store` costs its full distance of 1 over its 2 declarations, and `App` is on the main sequence. That gives 100 × (1 − 2/5) = 60. Under `classic`, `Pure` costs its distance too, and the score is 20.
+
+The score measures only what these metrics measure: how well each component's abstractness matches its stability. It says nothing about complexity, duplication or tests. Components hidden with `--exclude` are left out of it.
 
 ## Identifying problematic design patterns
 
@@ -679,7 +696,7 @@ fsharp-ballast MySolution.sln --fail-on-zone pain --format html --output metrics
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | A component's distance exceeds `--max-distance`, or a component is in a zone named by `--fail-on-zone`. The report is still written, and the components are listed on standard error |
+| 1 | A component's distance exceeds `--max-distance`, a component is in a zone named by `--fail-on-zone`, or the balance score is below `--min-score`. The report is still written, and the components are listed on standard error |
 | 2 | Invalid arguments, or the analysis failed: a project could not be loaded or has compile errors |
 
 ## Azure DevOps mode
@@ -727,7 +744,7 @@ A repository matched by several entries takes the first. An entry without wildca
 | `--publish-token-env <name>` | The environment variable that holds a token for `--publish-url`, which then must be https. Without it, the document is published without authentication; the Azure DevOps token is never sent to the publish URL |
 | `--work-dir <dir>` | Clone into `<dir>/<project>_<repo>` and keep the clones. A clone left there by an earlier run is replaced. A folder with that name that the tool did not make is left alone, and that repository fails (default: a temporary folder, with each clone deleted once its repository is done) |
 
-You need at least one of `--output` and `--publish-url`; `--format` cannot be used, as the document is always JSON. All the analysis options, such as `--level`, `--profile`, `--exclude`, `--max-distance` and `--fail-on-zone`, apply to every solution. A token from someone who can read the repositories (scope *Code: Read*) is enough. Git must be on `PATH`. If a project restores packages from a private Azure Artifacts feed, authenticate NuGet in the pipeline first, for example with the `NuGetAuthenticate` task.
+You need at least one of `--output` and `--publish-url`; `--format` cannot be used, as the document is always JSON. All the analysis options, such as `--level`, `--profile`, `--exclude`, `--max-distance`, `--fail-on-zone` and `--min-score`, apply to every solution. A token from someone who can read the repositories (scope *Code: Read*) is enough. Git must be on `PATH`. If a project restores packages from a private Azure Artifacts feed, authenticate NuGet in the pipeline first, for example with the `NuGetAuthenticate` task.
 
 ### Security
 
@@ -745,7 +762,7 @@ Analysing a project runs `dotnet restore` and MSBuild evaluation, and those can 
 
 The tool prints one line per solution: `OK`, `GATE` (a gate tripped) or `FAILED` with the reason. A repository that is disabled, empty or has no solution prints `SKIPPED` with the reason. One failure does not stop the rest. Exit codes:
 - 2 if any repository or solution failed (to list, clone, analyse or publish), if a filter entry found nothing, or if the arguments or the filter are invalid;
-- otherwise 1 if any solution tripped `--max-distance` or `--fail-on-zone`;
+- otherwise 1 if any solution tripped `--max-distance`, `--fail-on-zone` or `--min-score`;
 - otherwise 0.
 
 The document is written and sent at the end of the run even when some repositories failed, so it always shows the whole run; the exit code still reports the failure. If writing or sending it fails, the exit code is 2.
@@ -755,25 +772,26 @@ The document is written and sent at the end of the run even when some repositori
   "adoUrl": "https://ado.example/DefaultCollection",
   "analysedAt": "2026-12-14T08:00:00+00:00",
   "level": "namespace", "profile": "functional", "distanceThreshold": 0.5,
-  "summary": { "repositories": 2, "solutions": 2, "ok": 1, "gate": 0, "failed": 1, "skipped": 1 },
+  "summary": { "repositories": 2, "solutions": 2, "ok": 1, "gate": 0, "failed": 1, "skipped": 1, "balanceScore": 72 },
   "notFound": [],
   "repositories": [
     { "project": "Shop", "repository": "Orders", "url": "https://ado.example/DefaultCollection/Shop/_git/Orders",
-      "branch": "main", "commit": "0123abcd", "status": "failed", "reason": null,
+      "branch": "main", "commit": "0123abcd", "status": "failed", "reason": null, "balanceScore": 72,
       "solutions": [
         { "solution": "src/Orders.sln", "status": "ok", "reason": null,
           "components": [ … ], "summary": { … }, "recommendations": { … } },
         { "solution": "Build.slnx", "status": "failed", "reason": "Project Build has compile errors: …",
           "components": null, "summary": null } ] },
     { "project": "Shop", "repository": "Docs", "url": "…", "branch": "main", "commit": null,
-      "status": "skipped", "reason": "no .sln or .slnx", "solutions": [] }
+      "status": "skipped", "reason": "no .sln or .slnx", "balanceScore": null, "solutions": [] }
   ]
 }
 ```
 
 - Every selected repository is listed with a `status`: `ok`, `gate`, `failed` or `skipped`. A repository with solutions takes the worst status of its solutions. A repository that failed or was skipped before any analysis has a `reason` and no solutions.
-- Each analysed solution has the same `components`, `summary` and `recommendations` as the JSON report for a single path. A `gate` solution's `reason` names the components that tripped the gate. `recommendations` is left out with `--no-recommendations`.
+- Each analysed solution has the same `components`, `summary` and `recommendations` as the JSON report for a single path. A `gate` solution's `reason` names the components that tripped the gate, or the score below `--min-score`. `recommendations` is left out with `--no-recommendations`.
 - `summary` counts the repositories, the solution entries, and statuses. The status counts cover each solution, plus each repository that failed or was skipped before any analysis, so `ok + gate + failed + skipped` can be more than `solutions`.
+- `balanceScore` is given for each repository, over the components of its analysed solutions, and in `summary` for the whole run. A project that is in several solutions of one repository counts once for each of them. A repository with no analysed solution has `null`. With `--min-score`, a solution below it gets the status `gate`.
 - Strings from the server and the repositories are redacted and escaped: `<`, `>`, `&`, quotes and non-ASCII characters are written as `\u` escapes, so the document is safe to show in a web page. URLs are written without user info, query or fragment.
 - A plain http `--publish-url` is allowed without a token, with a warning that the document is sent unencrypted.
 - `notFound` lists the filter entries without wildcards that matched no repository.

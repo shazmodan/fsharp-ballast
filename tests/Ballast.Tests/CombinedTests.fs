@@ -187,4 +187,41 @@ let tests =
 
             Expect.equal (components[0].GetProperty("name").GetString()) "App::Bad\uFFFD***" "cleaned"
         }
+
+        test "each repository and the whole run have a balance score over their components" {
+            let row name nc penalty =
+                { HtmlReportTests.row name 0.0 0.0 0.0 None with Nc = nc; Penalty = Some penalty }
+
+            let analysed name rows =
+                { solution name Passed None true with Report = Some(HtmlReportTests.report "functional" rows) }
+
+            let repositoryWith name solutions =
+                { List.head results with
+                    Selection = selection "Shop" name
+                    Status = Passed
+                    Solutions = solutions }
+
+            let scored =
+                // Shared appears in both of Orders' solutions and counts once for each: 100 * (1 - 4/7).
+                [ repositoryWith "Orders" [ analysed "A.sln" [ row "Shared" 2 1.0; row "Api" 2 0.0 ]
+                                            analysed "B.sln" [ row "Shared" 2 1.0; row "Cli" 1 0.0 ]
+                                            solution "C.sln" Failed (Some "compile errors") false ]
+                  repositoryWith "Billing" [ analysed "Billing.sln" [ row "Shared" 5 0.0 ] ]
+                  List.item 1 results ] // Docs, skipped
+
+            use document = JsonDocument.Parse(Combined.json id (info true) scored)
+            let root = document.RootElement
+            let score (element: JsonElement) =
+                match element.GetProperty "balanceScore" with
+                | value when value.ValueKind = JsonValueKind.Null -> None
+                | value -> Some(value.GetInt32())
+
+            Expect.equal
+                (root.GetProperty("repositories").EnumerateArray() |> Seq.map score |> List.ofSeq)
+                [ Some 43; Some 100; None ]
+                "per repository; none without an analysed solution"
+
+            // Every repository's components, Billing's Shared included: 100 * (1 - 4/12).
+            Expect.equal (score (root.GetProperty "summary")) (Some 67) "whole run"
+        }
     ]

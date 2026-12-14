@@ -148,6 +148,7 @@ let tests =
             let summary = document.RootElement.GetProperty "summary"
             Expect.equal (summary.GetProperty("isolated").GetInt32()) 2 "isolated"
             Expect.equal (number summary "meanDistance") None "no mean distance"
+            Expect.equal (number summary "balanceScore") None "no balance score"
         }
 
         test "--distance-threshold decides which components are given a zone" {
@@ -352,6 +353,13 @@ let tests =
                 Expect.stringContains run.Errors "--effect-threshold" "names the option"
             }
 
+            test "the thresholds reject a value that is not a number" {
+                for option in [ "--effect-threshold"; "--distance-threshold"; "--max-distance" ] do
+                    let run = runCli [ "Some.fsproj"; option; "NaN" ]
+                    Expect.equal run.ExitCode 2 $"{option}: exit code"
+                    Expect.stringContains run.Errors $"{option} must be between 0 and 1" $"{option}: names the option"
+            }
+
             test "--fail-on-zone pain exits with code 1 and names the components" {
                 let run = effectZones [ "--fail-on-zone"; "pain" ]
 
@@ -365,6 +373,67 @@ let tests =
                 let run = effectZones [ "--fail-on-zone"; "uselessness" ]
                 Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
             }
+
+            test "the balance score of the EffectZones example is 60 under functional and 20 under classic" {
+                let score args =
+                    use document = JsonDocument.Parse (effectZones args).Output
+                    number (document.RootElement.GetProperty "summary") "balanceScore"
+
+                Expect.equal (score []) (Some 60.0) "only Store is penalised"
+                Expect.equal (score [ "--profile"; "classic" ]) (Some 20.0) "Pure is penalised too"
+            }
+
+            test "the table and HTML report show the balance score" {
+                let table = runOnFixture "EffectZones" "EffectZones.fsproj" []
+                let html = runOnFixture "EffectZones" "EffectZones.fsproj" [ "--format"; "html" ]
+
+                Expect.stringContains table.Output "3 components, mean distance 0.667, 0 isolated, balance score 60/100" "summary line"
+                Expect.stringContains html.Output "Balance score 60/100" "HTML subtitle"
+            }
+
+            testList "--min-score" [
+                test "gates a solution in an Azure DevOps run, but not one without a score" {
+                    let gatesFor minimum fixture project =
+                        let arguments = Argu.ArgumentParser.Create<Args.Arguments>().Parse [| "--min-score"; minimum |]
+                        let analyse = Expect.wantOk (Cli.batchAnalysis arguments) "valid arguments"
+                        withFixture fixture (fun directory -> Path.Combine(directory, project) |> analyse)
+                        |> fun result -> snd (Expect.wantOk result "analysed")
+
+                    Expect.equal (gatesFor "61" "EffectZones" "EffectZones.fsproj") [ "Balance score 60/100 is below --min-score 61." ] "gated"
+                    Expect.isEmpty (gatesFor "60" "EffectZones" "EffectZones.fsproj") "at the minimum"
+                    Expect.isEmpty (gatesFor "100" "Isolated" "Isolated.fsproj") "no score"
+                }
+
+                test "an Azure DevOps run rejects a value outside 0 to 100" {
+                    let arguments = Argu.ArgumentParser.Create<Args.Arguments>().Parse [| "--min-score"; "101" |]
+                    Expect.isError (Cli.batchAnalysis arguments) "rejected"
+                }
+
+                test "exits with code 1 and says so when the score is below it" {
+                    let run = effectZones [ "--min-score"; "61" ]
+
+                    Expect.equal run.ExitCode 1 "exit code"
+                    Expect.stringContains run.Errors "Balance score 60/100 is below --min-score 61" "explains"
+                    Expect.isNonEmpty (componentsOf run.Output) "still writes the report"
+                }
+
+                test "exits with code 0 when the score reaches it" {
+                    let run = effectZones [ "--min-score"; "60" ]
+                    Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
+                }
+
+                test "does not trip when there is no score" {
+                    let run = runOnFixture "Isolated" "Isolated.fsproj" [ "--format"; "json"; "--min-score"; "100" ]
+                    Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
+                }
+
+                test "rejects a value outside 0 to 100" {
+                    let run = runCli [ "Some.fsproj"; "--min-score"; "101" ]
+
+                    Expect.equal run.ExitCode 2 "exit code"
+                    Expect.stringContains run.Errors "--min-score must be between 0 and 100" "names the option"
+                }
+            ]
 
             test "the table and HTML report show E" {
                 let table = runOnFixture "EffectZones" "EffectZones.fsproj" []

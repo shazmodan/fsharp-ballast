@@ -31,6 +31,13 @@ let private countedStatuses (results: RepositoryResult list) =
           | [] -> repository.Status
           | solutions -> yield! solutions |> List.map (fun s -> s.Status) ]
 
+/// The components of every analysed solution of a repository. A project in several solutions counts once for
+/// each: its components' numbers differ between solutions, and a name does not tell projects apart.
+let private repositoryComponents (repository: RepositoryResult) =
+    repository.Solutions
+    |> List.choose (fun solution -> solution.Report)
+    |> List.collect (fun report -> report.Components)
+
 /// A URL without user info, query or fragment, which may carry secrets.
 let private bareUrl (url: string) =
     match Uri.TryCreate(url, UriKind.Absolute) with
@@ -69,6 +76,8 @@ let json (redact: string -> string) (info: RunInfo) (results: RepositoryResult l
         writer.WriteNumber("gate", count Gated)
         writer.WriteNumber("failed", count Failed)
         writer.WriteNumber("skipped", count Skipped)
+        // Components of different repositories are never merged, even when their names are the same.
+        Reports.writeScore writer (results |> List.collect repositoryComponents |> Ballast.Core.Metrics.balanceScore)
         writer.WriteEndObject()
 
         writer.WriteStartArray "notFound"
@@ -89,6 +98,7 @@ let json (redact: string -> string) (info: RunInfo) (results: RepositoryResult l
             optionalString "commit" repository.Commit
             writer.WriteString("status", statusName repository.Status)
             optionalString "reason" repository.Reason
+            Reports.writeScore writer (repositoryComponents repository |> Ballast.Core.Metrics.balanceScore)
             writer.WriteStartArray "solutions"
 
             for solution in repository.Solutions do
