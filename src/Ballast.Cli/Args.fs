@@ -43,6 +43,7 @@ type Arguments =
     | Max_Distance of distance: float
     | Effect_Threshold of threshold: float
     | Fail_On_Zone of zone: ZoneOption
+    | Min_Score of score: int
     | No_Recommendations
     | Ado_Url of url: string
     | [<CustomCommandLine("--filter")>] Repo_Filter of file: string
@@ -71,6 +72,7 @@ type Arguments =
             | Effect_Threshold _ ->
                 "under the functional profile, effectfulness beyond which a stable concrete component is in the Zone of Pain, 0 to 1 (default: 0.25)."
             | Fail_On_Zone _ -> "exit with code 1 if any component is in this zone: pain or uselessness. Repeatable."
+            | Min_Score _ -> "exit with code 1 if the balance score is below this, 0 to 100."
             | No_Recommendations -> "leave the recommendations out of the report: the section in table and html, the advice column in csv and the recommendations object in json."
             | Ado_Url _ ->
                 "Azure DevOps mode: analyse every solution in the repositories under this collection or project URL instead of a path."

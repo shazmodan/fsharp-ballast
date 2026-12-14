@@ -317,7 +317,7 @@ let tests =
             let row =
                 { Name = "row"; Nc = 1; Na = 0; Ca = 0; Ce = 0
                   A = Some 0.0; I = Some 0.0; D = Some 0.0; E = Some 0.0
-                  DataShare = Some 0.0; Zone = None }
+                  DataShare = Some 0.0; Zone = None; Penalty = Some 0.0 }
 
             let summary =
                 summarize
@@ -334,6 +334,86 @@ let tests =
         test "summary has no mean distance when no component has one" {
             let summary = summarize []
 
-            Expect.equal summary { Components = 0; MeanDistance = None; Isolated = 0 } "empty"
+            Expect.equal summary { Components = 0; MeanDistance = None; Isolated = 0; BalanceScore = None } "empty"
+        }
+
+        test "the penalty is the distance, except for stable concrete code under functional, scaled by effectfulness" {
+            // Pure and Store are stable and concrete; App depends on both and is on the main sequence.
+            let pure1, pure2 = concrete "App.Pure" "P1", concrete "App.Pure" "P2"
+            let store1, store2 = effectful (concrete "App.Store" "S1"), effectful (concrete "App.Store" "S2")
+            let app = concrete "App.App" "Main"
+            let declarations = [ pure1; pure2; store1; store2; app ]
+            let edges = [ app => pure1; app => store1 ]
+
+            let functional = calculate options declarations edges
+            expectClose (componentNamed "App.Pure" functional).Penalty 0.0 "pure stable concrete code costs nothing"
+            expectClose (componentNamed "App.Store" functional).Penalty 1.0 "effectful stable concrete code costs its distance"
+            expectClose (componentNamed "App.App" functional).Penalty 0.0 "on the main sequence"
+
+            let classic = calculate { options with Profile = Profile.Classic } declarations edges
+            expectClose (componentNamed "App.Pure" classic).Penalty 1.0 "classic ignores effects"
+        }
+
+        test "under functional, effectfulness scales the penalty anywhere below the main sequence" {
+            // App.Mid: A = 0, I = 0.5, D = 0.5, not in the stable concrete corner.
+            let mid1, mid2 = concrete "App.Mid" "M1", concrete "App.Mid" "M2"
+            let caller, target = concrete "App.Callers" "C", concrete "App.Outside" "T"
+            let edges = [ caller => mid1; mid2 => target ]
+            let penaltyOf declarations = calculate options declarations edges |> componentNamed "App.Mid" |> fun c -> c.Penalty
+
+            expectClose (penaltyOf [ mid1; mid2; caller; target ]) 0.0 "pure"
+            expectClose (penaltyOf [ effectful mid1; effectful mid2; caller; target ]) 0.5 "effectful"
+        }
+
+        test "below the effect threshold the penalty grows with effectfulness" {
+            let members = [ for n in 1..8 -> concrete "App.Store" $"S{n}" ]
+            let members = effectful members.Head :: members.Tail // E = 1/8, half the 0.25 threshold
+            let caller = concrete "App.App" "Main"
+
+            let result = calculate options (caller :: members) [ caller => members.Head ] |> componentNamed "App.Store"
+
+            expectClose result.D 1.0 "D"
+            expectClose result.Penalty 0.5 "half the threshold, half the distance"
+        }
+
+        test "with an effect threshold of 0 any effect costs the full distance" {
+            let members = [ effectful (concrete "App.Store" "S1"); concrete "App.Store" "S2" ]
+            let caller = concrete "App.App" "Main"
+            let edges = [ caller => members.Head ]
+            let zeroThreshold = { options with EffectThreshold = 0.0 }
+
+            let effectfulStore = calculate zeroThreshold (caller :: members) edges |> componentNamed "App.Store"
+            let pureStore =
+                calculate zeroThreshold (caller :: (members |> List.map (fun d -> { d with EffectSignals = [] }))) edges
+                |> componentNamed "App.Store"
+
+            expectClose effectfulStore.Penalty 1.0 "effectful"
+            expectClose pureStore.Penalty 0.0 "pure"
+        }
+
+        test "the penalty is undefined when the distance is" {
+            let result = calculate options [ concrete "App.Alone" "Thing" ] [] |> componentNamed "App.Alone"
+
+            Expect.isNone result.Penalty "isolated"
+        }
+
+        test "the balance score is 100 minus the penalty averaged over declarations" {
+            let row =
+                { Name = "row"; Nc = 1; Na = 0; Ca = 0; Ce = 0
+                  A = Some 0.0; I = Some 0.0; D = Some 0.0; E = Some 0.0
+                  DataShare = Some 0.0; Zone = None; Penalty = Some 0.0 }
+
+            let score rows = (summarize rows).BalanceScore
+
+            Expect.equal (score [ row ]) (Some 100) "no penalty"
+            Expect.equal (score [ { row with Nc = 2; Penalty = Some 1.0 }; { row with Nc = 2 }; row ]) (Some 60) "README example"
+            Expect.equal (score [ { row with Nc = 9; Penalty = Some 0.0 }; { row with Nc = 1; Penalty = Some 1.0 } ]) (Some 90) "a large component outweighs a small one"
+            Expect.equal (score [ { row with Penalty = Some 0.334 } ]) (Some 67) "66.6 rounds up"
+            Expect.equal (score [ { row with Penalty = Some 0.326 } ]) (Some 67) "67.4 rounds down"
+            Expect.equal (score [ row; { row with D = None; Penalty = None; Nc = 50 } ]) (Some 100) "undefined penalties are left out"
+            Expect.isNone (score [ { row with D = None; Penalty = None } ]) "no score without a defined penalty"
+            Expect.isNone (score []) "no score without components"
+            Expect.equal (score [ { row with Penalty = Some 1.5 } ]) (Some 0) "never below 0"
+            Expect.equal (score [ { row with Penalty = Some(-0.5) } ]) (Some 100) "never above 100"
         }
     ]

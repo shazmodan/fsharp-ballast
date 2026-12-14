@@ -15,7 +15,8 @@ let row name a i e zone : ComponentMetrics =
       D = Some(abs (a + i - 1.0))
       E = Some e
       DataShare = Some 0.0
-      Zone = zone }
+      Zone = zone
+      Penalty = Some(abs (a + i - 1.0)) }
 
 let report profile (rows: ComponentMetrics list) : Reports.Report =
     { Level = "namespace"

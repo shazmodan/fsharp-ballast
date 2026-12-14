@@ -22,6 +22,18 @@ let formatNumber (value: float option) =
     | Some value -> (rounded value).ToString("0.000", Globalization.CultureInfo.InvariantCulture)
     | None -> "-"
 
+/// A balance score as "60/100", or "-" when it is undefined.
+let formatScore (score: int option) =
+    match score with
+    | Some score -> $"{score}/100"
+    | None -> "-"
+
+/// Writes a balance score as a number, or null when it is undefined.
+let writeScore (writer: Utf8JsonWriter) (score: int option) =
+    match score with
+    | Some score -> writer.WriteNumber("balanceScore", score)
+    | None -> writer.WriteNull "balanceScore"
+
 let zoneName zone =
     match zone with
     | Pain -> "pain"
@@ -29,7 +41,7 @@ let zoneName zone =
 
 let private summaryLine (summary: Metrics.Summary) =
     let noun = if summary.Components = 1 then "component" else "components"
-    $"{summary.Components} {noun}, mean distance {formatNumber summary.MeanDistance}, {summary.Isolated} isolated"
+    $"{summary.Components} {noun}, mean distance {formatNumber summary.MeanDistance}, {summary.Isolated} isolated, balance score {formatScore summary.BalanceScore}"
 
 /// What the recommendations say before the per-component advice.
 let recommendationsIntro =
@@ -240,6 +252,7 @@ let writeAnalysisWith (clean: string -> string) (writer: Utf8JsonWriter) (withRe
     writer.WriteNumber("components", report.Summary.Components)
     optionalNumber "meanDistance" report.Summary.MeanDistance
     writer.WriteNumber("isolated", report.Summary.Isolated)
+    writeScore writer report.Summary.BalanceScore
     writer.WriteEndObject()
 
     if withRecommendations then

@@ -346,7 +346,7 @@ let html (withRecommendations: bool) (report: Report) : string =
 <body>
 <main>
 <h1>Package metrics</h1>
-<p class="subtitle">{summary.Components} {noun} at {report.Level} level, {report.Profile} profile. Mean distance {formatNumber summary.MeanDistance}, {summary.Isolated} isolated. Zones start beyond a distance of {threshold}.</p>
+<p class="subtitle">{summary.Components} {noun} at {report.Level} level, {report.Profile} profile. Mean distance {formatNumber summary.MeanDistance}, {summary.Isolated} isolated. Balance score {Reports.formatScore summary.BalanceScore}. Zones start beyond a distance of {threshold}.</p>
 <section class="card">
 <h2>Distance from the main sequence</h2>
 <div class="plot" id="plot">

@@ -49,6 +49,7 @@ type private Settings =
       ProfileName: string
       MaxDistance: float option
       FailZones: Zone list
+      MinScore: int option
       /// Globs over component names.
       Excluded: string list
       WithRecommendations: bool }
@@ -74,11 +75,16 @@ let private settingsOf (arguments: ParseResults<Arguments>) : Result<Settings, s
           "--effect-threshold", Some effectThreshold ]
         |> List.tryPick (fun (name, value) ->
             match value with
-            | Some value when value < 0.0 || value > 1.0 -> Some name
+            // Written so that NaN, which every comparison rejects, is out of range too.
+            | Some value when not (value >= 0.0 && value <= 1.0) -> Some name
             | _ -> None)
+
+    let minScore = arguments.TryGetResult Min_Score
 
     match outOfRange with
     | Some name -> Error $"ERROR: {name} must be between 0 and 1."
+    | None when minScore |> Option.exists (fun score -> score < 0 || score > 100) ->
+        Error "ERROR: --min-score must be between 0 and 100."
     | None ->
         Ok
             { Options =
@@ -97,6 +103,7 @@ let private settingsOf (arguments: ParseResults<Arguments>) : Result<Settings, s
               ProfileName = profileName
               MaxDistance = maxDistance
               FailZones = failZones
+              MinScore = minScore
               Excluded = arguments.GetResults Exclude
               WithRecommendations = not (arguments.Contains No_Recommendations) }
 
@@ -116,7 +123,8 @@ let private analyse (settings: Settings) (path: string) : Result<Reports.Report,
               Components = shown |> List.sortBy reportOrder
               Summary = Metrics.summarize shown }
 
-/// The lines that explain why a report trips --max-distance or --fail-on-zone; empty when it passes.
+/// The lines that explain why a report trips --max-distance, --fail-on-zone or --min-score; empty when it
+/// passes. A report without a balance score does not trip --min-score.
 let private gateLines (settings: Settings) (report: Reports.Report) : string list =
     let beyond =
         match settings.MaxDistance with
@@ -136,7 +144,19 @@ let private gateLines (settings: Settings) (report: Reports.Report) : string lis
           "Components in a zone named by --fail-on-zone:"
 
           for row in zoned do
-              $"  {row.Name} ({Reports.zoneName row.Zone.Value})" ]
+              $"  {row.Name} ({Reports.zoneName row.Zone.Value})"
+      match settings.MinScore, report.Summary.BalanceScore with
+      | Some minimum, Some score when score < minimum -> $"Balance score {score}/100 is below --min-score {minimum}."
+      | _ -> () ]
+
+/// Analyses one project or solution into a report and the lines that explain the gates it trips.
+let private analyseWithGates (settings: Settings) (path: string) : Result<Reports.Report * string list, string> =
+    analyse settings path |> Result.map (fun report -> report, gateLines settings report)
+
+/// The analysis an Azure DevOps run makes of each solution with these arguments, or the error that rejects
+/// them.
+let batchAnalysis (arguments: ParseResults<Arguments>) : Result<string -> Result<Reports.Report * string list, string>, string> =
+    settingsOf arguments |> Result.map analyseWithGates
 
 let private batchOnlyOptions (arguments: ParseResults<Arguments>) =
     [ arguments.Contains Publish_Url, "--publish-url"
@@ -308,7 +328,7 @@ let private executeBatch (arguments: ParseResults<Arguments>) (adoUrl: string) (
             let steps: Batch.Steps =
                 { ListSolutions = listSolutions
                   Clone = clone
-                  Analyse = fun path -> analyse settings path |> Result.map (fun report -> report, gateLines settings report) }
+                  Analyse = analyseWithGates settings }
 
             let results = Batch.run steps secrets (arguments.TryGetResult Work_Dir) selected.Selections stdout stderr
 
@@ -378,8 +398,8 @@ let private execute (arguments: ParseResults<Arguments>) (usage: string) (stdout
         stderr.Write usage
         2
 
-/// Runs the tool and returns the exit code: 0 success, 1 --max-distance exceeded or a component in a
-/// --fail-on-zone zone, 2 bad arguments or analysis failed. With --ado-url: 2 if any repository or solution
+/// Runs the tool and returns the exit code: 0 success, 1 --max-distance exceeded, a component in a
+/// --fail-on-zone zone or the balance score below --min-score, 2 bad arguments or analysis failed. With --ado-url: 2 if any repository or solution
 /// failed or a filter entry found nothing, otherwise 1 if any tripped a gate.
 let run (argv: string[]) (stdout: TextWriter) (stderr: TextWriter) : int =
     let parser = ArgumentParser.Create<Arguments>(programName = "fsharp-ballast")
