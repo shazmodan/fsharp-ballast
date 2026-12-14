@@ -97,5 +97,5 @@ type ComponentMetrics =
       DataShare: float option
       Zone: Zone option
       /// What the component costs the balance score, 0 to 1: D, except that under the functional profile a
-      /// stable concrete component's D is scaled by how close E is to the effect threshold. None when D is.
+      /// component below the main sequence has D scaled by how close E is to the effect threshold. None when D is.
       Penalty: float option }

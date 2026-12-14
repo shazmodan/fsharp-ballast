@@ -79,11 +79,12 @@ let calculate (options: Options) (declarations: Declaration list) (edges: Edge l
                 else None
             | _ -> None
 
-        // Pure stable concrete code is not a problem under the functional profile, so its distance only
-        // counts as far as it is effectful, in full once E reaches the effect threshold.
+        // Pure concrete code is not a problem under the functional profile, so below the main sequence, on the
+        // Zone of Pain's side, distance only counts as far as the component is effectful, in full once E
+        // reaches the effect threshold. On the line D is 0, so the penalty does not jump there.
         let penalty =
             match options.Profile, a, i, d, e with
-            | Profile.Functional, Some a, Some i, Some d, Some e when a < 0.5 && i < 0.5 ->
+            | Profile.Functional, Some a, Some i, Some d, Some e when a + i < 1.0 ->
                 let share =
                     if options.EffectThreshold <= 0.0 then (if e > 0.0 then 1.0 else 0.0)
                     else min 1.0 (e / options.EffectThreshold)

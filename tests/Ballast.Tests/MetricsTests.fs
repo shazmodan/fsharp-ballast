@@ -354,6 +354,17 @@ let tests =
             expectClose (componentNamed "App.Pure" classic).Penalty 1.0 "classic ignores effects"
         }
 
+        test "under functional, effectfulness scales the penalty anywhere below the main sequence" {
+            // App.Mid: A = 0, I = 0.5, D = 0.5, not in the stable concrete corner.
+            let mid1, mid2 = concrete "App.Mid" "M1", concrete "App.Mid" "M2"
+            let caller, target = concrete "App.Callers" "C", concrete "App.Outside" "T"
+            let edges = [ caller => mid1; mid2 => target ]
+            let penaltyOf declarations = calculate options declarations edges |> componentNamed "App.Mid" |> fun c -> c.Penalty
+
+            expectClose (penaltyOf [ mid1; mid2; caller; target ]) 0.0 "pure"
+            expectClose (penaltyOf [ effectful mid1; effectful mid2; caller; target ]) 0.5 "effectful"
+        }
+
         test "below the effect threshold the penalty grows with effectfulness" {
             let members = [ for n in 1..8 -> concrete "App.Store" $"S{n}" ]
             let members = effectful members.Head :: members.Tail // E = 1/8, half the 0.25 threshold

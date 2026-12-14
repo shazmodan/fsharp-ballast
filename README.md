@@ -158,7 +158,7 @@ The balance score sums the distances up as one number from 0 to 100, where 100 m
 score = round(100 × (1 − Σ(Nc × penalty) / ΣNc))
 ```
 
-- A component's **penalty** is its distance D, with one exception. Under the `functional` profile, a stable, concrete component (A and I both below 0.5) is only a problem if it has side effects, as in [the Zone of Pain](#the-zone-of-pain). So its D is scaled by `E / --effect-threshold`, up to 1. Pure stable code costs nothing, and code whose effectfulness reaches the threshold costs its whole distance.
+- A component's **penalty** is its distance D, with one exception. Under the `functional` profile, a component below the main sequence (A + I < 1), on the side of [the Zone of Pain](#the-zone-of-pain), is too concrete for its stability, and that is only a problem if it has side effects. So its D is scaled by `E / --effect-threshold`, up to 1. Pure concrete code costs nothing, and code whose effectfulness reaches the threshold costs its whole distance. A component above the line costs its distance whatever its effects.
 - Each component counts as much as the declarations it holds, Nc, so a namespace with one type does not weigh as much as one with two hundred.
 - Components with an undefined distance are left out. Without any, the score is `-`.
 
