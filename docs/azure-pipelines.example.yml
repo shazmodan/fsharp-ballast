@@ -1,0 +1,47 @@
+# Example Azure DevOps Server 2022 pipeline for fsharp-ballast's Azure DevOps mode.
+# Add a secret pipeline variable BALLAST_PAT that holds a personal access token with Code (Read)
+# access to the repositories to analyse. Secret variables are not put in the environment
+# automatically, so the script step below maps it.
+# An optional repos.json in this repository's root limits which repositories are analysed.
+
+trigger: none
+
+schedules:
+  - cron: "0 3 * * 1"
+    displayName: Weekly metrics
+    branches:
+      include:
+        - main
+    always: true
+
+pool:
+  name: Default
+
+steps:
+  - task: UseDotNet@2
+    inputs:
+      packageType: sdk
+      version: 10.x
+
+  # Only needed when the analysed projects restore packages from a private Azure Artifacts feed.
+  - task: NuGetAuthenticate@1
+
+  - script: dotnet tool install --global fsharp-ballast
+    displayName: Install fsharp-ballast
+
+  # $(System.CollectionUri) is this collection; use a project URL to analyse only that project.
+  - script: >
+      fsharp-ballast --ado-url "$(System.CollectionUri)"
+      --output "$(Build.ArtifactStagingDirectory)/ballast/ballast.json"
+      --profile functional
+    displayName: Analyse repositories
+    env:
+      BALLAST_PAT: $(BALLAST_PAT)
+    # To also send the document to a server, add for example:
+    #   --publish-url "https://reports.example/ballast/latest.json" --publish-method put
+
+  - task: PublishPipelineArtifact@1
+    condition: always()
+    inputs:
+      targetPath: $(Build.ArtifactStagingDirectory)/ballast
+      artifact: ballast-reports

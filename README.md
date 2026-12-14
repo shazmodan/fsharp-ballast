@@ -682,6 +682,104 @@ fsharp-ballast MySolution.sln --fail-on-zone pain --format html --output metrics
 | 1 | A component's distance exceeds `--max-distance`, or a component is in a zone named by `--fail-on-zone`. The report is still written, and the components are listed on standard error |
 | 2 | Invalid arguments, or the analysis failed: a project could not be loaded or has compile errors |
 
+## Azure DevOps mode
+
+With `--ado-url`, the tool finds and analyses repositories on an Azure DevOps Server 2022 itself, instead of analysing one path. This is intended for a scheduled pipeline.
+
+```
+fsharp-ballast --ado-url https://ado.example/DefaultCollection --output ballast.json
+```
+
+The URL is a **collection**, such as `https://ado.example/DefaultCollection`, which covers every project in it, or a **project**, such as `https://ado.example/DefaultCollection/Shop`, which covers only that project. The tool asks the REST API for the repositories under the URL. Disabled and empty ones are reported as skipped. For each repository it lists the files through the API and finds every `.sln` and `.slnx`. A repository with none is skipped without being cloned. A repository with solutions is shallow-cloned once, and each solution is analysed. The whole run produces **one JSON document**, described under [Output](#output-and-exit-codes).
+
+### Filter
+
+`repos.json` limits which repositories are analysed. Give it with `--filter <file>`, or put it in the current folder, where it is picked up as `./repos.json` and its full path is printed. Without a filter, every repository under the URL is analysed.
+
+```json
+[
+  { "name": "Orders" },
+  { "name": "Shop-*" },
+  { "name": "Common", "project": "Finance" },
+  { "name": "Billing", "path": "src/Billing.sln", "branch": "release" }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The repository name. Case is ignored, and `*` and `?` are wildcards |
+| `project` | Optional. The project name, with the same matching, to tell apart same-named repositories in different projects |
+| `path` | Optional. The `.sln`, `.slnx`, `.fsproj` or `.csproj` to analyse, relative to the repository root, instead of the solutions found |
+| `branch` | Optional. The branch to use instead of the default branch |
+
+A repository matched by several entries takes the first. An entry without wildcards that matches no repository is reported as `NOT FOUND` and gives exit code 2, so typos are noticed.
+
+### Options
+
+| Option | Meaning |
+| --- | --- |
+| `--ado-url <url>` | The collection or project URL. Cannot be combined with a path, `--format` or `--output`; reports are always JSON |
+| `--filter <file>` | The filter (default: `./repos.json` when it exists) |
+| `--output <file>` | Write the run's document to this file. Missing folders are created |
+| `--publish-url <url>` | Send the run's document to this http(s) URL, once, at the end of the run |
+| `--publish-method <put\|post>` | The HTTP method for `--publish-url` (default: `put`). Any response other than 2xx counts as a failure |
+| `--token-env <name>` | The environment variable that holds a personal access token for the API and for cloning (default: `BALLAST_PAT`). If the default variable is not set, no token is sent |
+| `--publish-token-env <name>` | The environment variable that holds a token for `--publish-url`, which then must be https. Without it, the document is published without authentication; the Azure DevOps token is never sent to the publish URL |
+| `--work-dir <dir>` | Clone into `<dir>/<project>_<repo>` and keep the clones. A clone left there by an earlier run is replaced. A folder with that name that the tool did not make is left alone, and that repository fails (default: a temporary folder, with each clone deleted once its repository is done) |
+
+You need at least one of `--output` and `--publish-url`; `--format` cannot be used, as the document is always JSON. All the analysis options, such as `--level`, `--profile`, `--exclude`, `--max-distance` and `--fail-on-zone`, apply to every solution. A token from someone who can read the repositories (scope *Code: Read*) is enough. Git must be on `PATH`. If a project restores packages from a private Azure Artifacts feed, authenticate NuGet in the pipeline first, for example with the `NuGetAuthenticate` task.
+
+### Security
+
+- Tokens are sent as Basic authentication, and only over https.
+- The Azure DevOps token goes only to the `--ado-url` server. A repository whose clone URL from the API points to another server is not cloned.
+- Neither git nor the HTTP client follows redirects.
+- Tokens reach git through its environment, never its command line. They are removed from the tool's own environment before any project is restored or evaluated, and they never appear in the output. On Linux this is best effort: the operating system's copy of the starting environment stays readable by processes of the same user.
+- Symlinks in the repositories are checked out as plain files, and solution paths must stay inside the repository.
+- Names and messages from the server or the repositories are printed with control characters replaced and `##` broken up, so they cannot issue Azure Pipelines logging commands.
+- Clone folders are named after the project and repository, made safe. Two repositories whose safe names would be the same fail instead of sharing a folder.
+
+Analysing a project runs `dotnet restore` and MSBuild evaluation, and those can run code from the repository. Point `--ado-url` and the filter only at repositories whose contents you trust as much as the pipeline that runs the tool. Take `repos.json` from a protected branch, never from the content of a pull request.
+
+### Output and exit codes
+
+The tool prints one line per solution: `OK`, `GATE` (a gate tripped) or `FAILED` with the reason. A repository that is disabled, empty or has no solution prints `SKIPPED` with the reason. One failure does not stop the rest. Exit codes:
+- 2 if any repository or solution failed (to list, clone, analyse or publish), if a filter entry found nothing, or if the arguments or the filter are invalid;
+- otherwise 1 if any solution tripped `--max-distance` or `--fail-on-zone`;
+- otherwise 0.
+
+The document is written and sent at the end of the run even when some repositories failed, so it always shows the whole run; the exit code still reports the failure. If writing or sending it fails, the exit code is 2.
+
+```json
+{
+  "adoUrl": "https://ado.example/DefaultCollection",
+  "analysedAt": "2026-12-14T08:00:00+00:00",
+  "level": "namespace", "profile": "functional", "distanceThreshold": 0.5,
+  "summary": { "repositories": 2, "solutions": 2, "ok": 1, "gate": 0, "failed": 1, "skipped": 1 },
+  "notFound": [],
+  "repositories": [
+    { "project": "Shop", "repository": "Orders", "url": "https://ado.example/DefaultCollection/Shop/_git/Orders",
+      "branch": "main", "commit": "0123abcd", "status": "failed", "reason": null,
+      "solutions": [
+        { "solution": "src/Orders.sln", "status": "ok", "reason": null,
+          "components": [ … ], "summary": { … }, "recommendations": { … } },
+        { "solution": "Build.slnx", "status": "failed", "reason": "Project Build has compile errors: …",
+          "components": null, "summary": null } ] },
+    { "project": "Shop", "repository": "Docs", "url": "…", "branch": "main", "commit": null,
+      "status": "skipped", "reason": "no .sln or .slnx", "solutions": [] }
+  ]
+}
+```
+
+- Every selected repository is listed with a `status`: `ok`, `gate`, `failed` or `skipped`. A repository with solutions takes the worst status of its solutions. A repository that failed or was skipped before any analysis has a `reason` and no solutions.
+- Each analysed solution has the same `components`, `summary` and `recommendations` as the JSON report for a single path. A `gate` solution's `reason` names the components that tripped the gate. `recommendations` is left out with `--no-recommendations`.
+- `summary` counts the repositories, the solution entries, and statuses. The status counts cover each solution, plus each repository that failed or was skipped before any analysis, so `ok + gate + failed + skipped` can be more than `solutions`.
+- Strings from the server and the repositories are redacted and escaped: `<`, `>`, `&`, quotes and non-ASCII characters are written as `\u` escapes, so the document is safe to show in a web page. URLs are written without user info, query or fragment.
+- A plain http `--publish-url` is allowed without a token, with a warning that the document is sent unencrypted.
+- `notFound` lists the filter entries without wildcards that matched no repository.
+
+[`docs/azure-pipelines.example.yml`](docs/azure-pipelines.example.yml) is an example pipeline that publishes the reports as a pipeline artifact.
+
 ## Limitations
 
 - One configuration and one target framework are analysed per run, so code in inactive `#if` branches is not seen.

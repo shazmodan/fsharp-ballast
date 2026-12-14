@@ -192,28 +192,33 @@ let csv (withRecommendations: bool) (report: Report) : string =
 
     String.concat "\n" lines + "\n"
 
-/// The report as JSON, with a recommendations object at the end unless withRecommendations is false.
-let json (withRecommendations: bool) (report: Report) : string =
+/// Writes indented JSON with the given encoder and returns it as text.
+let writeJsonWith (encoder: JavaScriptEncoder) (write: Utf8JsonWriter -> unit) : string =
     use stream = new MemoryStream()
-
-    let options =
-        JsonWriterOptions(Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
-
+    let options = JsonWriterOptions(Indented = true, Encoder = encoder)
     use writer = new Utf8JsonWriter(stream, options)
+    write writer
+    writer.Flush()
+    Encoding.UTF8.GetString(stream.ToArray())
 
+/// Writes JSON with the formatting every single report uses and returns it as text.
+let writeJson (write: Utf8JsonWriter -> unit) : string =
+    writeJsonWith JavaScriptEncoder.UnsafeRelaxedJsonEscaping write
+
+/// Writes a report's components array, summary object and, unless withRecommendations is false, its
+/// recommendations object, as properties of the object being written. Component names and advice go
+/// through clean.
+let writeAnalysisWith (clean: string -> string) (writer: Utf8JsonWriter) (withRecommendations: bool) (report: Report) =
     let optionalNumber (name: string) (value: float option) =
         match value with
         | Some value -> writer.WriteNumber(name, rounded value)
         | None -> writer.WriteNull name
 
-    writer.WriteStartObject()
-    writer.WriteString("level", report.Level)
-    writer.WriteString("profile", report.Profile)
     writer.WriteStartArray "components"
 
     for row in report.Components do
         writer.WriteStartObject()
-        writer.WriteString("name", row.Name)
+        writer.WriteString("name", clean row.Name)
         writer.WriteNumber("nc", row.Nc)
         writer.WriteNumber("na", row.Na)
         writer.WriteNumber("ca", row.Ca)
@@ -254,13 +259,22 @@ let json (withRecommendations: bool) (report: Report) : string =
 
         for row, text in recommended report do
             writer.WriteStartObject()
-            writer.WriteString("name", row.Name)
-            writer.WriteString("advice", text)
+            writer.WriteString("name", clean row.Name)
+            writer.WriteString("advice", clean text)
             writer.WriteEndObject()
 
         writer.WriteEndArray()
         writer.WriteEndObject()
 
-    writer.WriteEndObject()
-    writer.Flush()
-    Encoding.UTF8.GetString(stream.ToArray())
+/// Writes a report's analysis as it is; see writeAnalysisWith.
+let writeAnalysis (writer: Utf8JsonWriter) (withRecommendations: bool) (report: Report) =
+    writeAnalysisWith id writer withRecommendations report
+
+/// The report as JSON, with a recommendations object at the end unless withRecommendations is false.
+let json (withRecommendations: bool) (report: Report) : string =
+    writeJson (fun writer ->
+        writer.WriteStartObject()
+        writer.WriteString("level", report.Level)
+        writer.WriteString("profile", report.Profile)
+        writeAnalysis writer withRecommendations report
+        writer.WriteEndObject())
