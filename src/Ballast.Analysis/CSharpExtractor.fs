@@ -142,7 +142,7 @@ let private effectfulApiOf (symbol: ISymbol) =
         EffectfulApis.classify (namespaceOf symbol.ContainingType) symbol.ContainingType.Name (Some symbol.Name)
     | _ -> None
 
-let private declare project (apiSignals: EffectSignal list) (symbol: INamedTypeSymbol) : Declaration =
+let private declare project projectPath (apiSignals: EffectSignal list) (symbol: INamedTypeSymbol) : Declaration =
     let functional, classic = abstractionsOf symbol
 
     // Interfaces and abstract classes are ports: their effects belong to whoever implements them.
@@ -154,6 +154,7 @@ let private declare project (apiSignals: EffectSignal list) (symbol: INamedTypeS
 
     { Key = keyOf symbol
       Project = project
+      ProjectPath = projectPath
       NamespacePath =
         if symbol.ContainingNamespace.IsGlobalNamespace then
             "<global>"
@@ -251,8 +252,9 @@ let private implicitTargets (model: SemanticModel) (node: SyntaxNode) : INamedTy
 
     members |> List.filter (isNull >> not) |> List.collect targetsOfSymbol
 
-let private extractCompilation (compilation: Compilation) =
+let private extractCompilation (projectFile: string, compilation: Compilation) =
     let project = compilation.AssemblyName
+    let projectPath = IO.Path.GetFullPath projectFile
     // Keyed by declaration key, so the parts of a partial type count once.
     let declared = Dictionary<DeclarationKey, INamedTypeSymbol>()
     let addDeclared (symbol: INamedTypeSymbol) = declared[keyOf symbol] <- symbol
@@ -325,10 +327,11 @@ let private extractCompilation (compilation: Compilation) =
         | true, signals -> List.ofSeq signals
         | false, _ -> []
 
-    declared.Values |> Seq.map (fun symbol -> declare project (apiSignalsOf symbol) symbol) |> Seq.toList,
+    declared.Values |> Seq.map (fun symbol -> declare project projectPath (apiSignalsOf symbol) symbol) |> Seq.toList,
     List.ofSeq edges
 
-let extract (compilations: Compilation list) : Extraction =
+/// Takes each compilation with the path of its project file.
+let extract (compilations: (string * Compilation) list) : Extraction =
     let extracted = compilations |> List.map extractCompilation
 
     { Declarations = extracted |> List.collect fst

@@ -12,7 +12,7 @@ let private extractFixture name relativePath =
     withFixture name (fun directory ->
         let solution = Expect.wantOk (load defaultLoadOptions (Path.Combine(directory, relativePath))) "load"
         let results = Expect.wantOk (check solution) "check"
-        Extraction.merge false [ CSharpExtractor.extract results.CSharp ])
+        Extraction.merge false [ CSharpExtractor.extract (List.zip solution.CSharpProjects results.CSharp) ])
 
 let private dependencies =
     lazy (extractFixture "CSharpDependencies" "CSharpDependencies.csproj")
@@ -31,6 +31,31 @@ let private expectDependsOn source target =
 let tests =
     testSequencedGroup MsBuildGroup
     <| testList "CSharpExtractor" [
+        test "each declaration carries the full path of its project file, in C# and in F#" {
+            // Two projects in each language, so a path paired with the wrong project would show.
+            withFixture "MixedChain" (fun directory ->
+                let solution = Expect.wantOk (load defaultLoadOptions (Path.Combine(directory, "MixedChain.slnx"))) "load"
+                let results = Expect.wantOk (check solution) "check"
+
+                let declarations =
+                    (CSharpExtractor.extract (List.zip solution.CSharpProjects results.CSharp)).Declarations
+                    @ (SymbolExtractor.extract solution results.FSharp).Declarations
+
+                let projectFile (name: string) =
+                    let extension = if name.StartsWith "Cs" then ".csproj" else ".fsproj"
+                    Path.GetFullPath(Path.Combine(directory, name, name + extension))
+
+                Expect.isNonEmpty declarations "declarations"
+
+                for declaration in declarations do
+                    Expect.equal declaration.ProjectPath (projectFile declaration.Project) declaration.Key.Name
+
+                Expect.equal
+                    (declarations |> List.map (fun d -> d.Project) |> List.distinct |> List.sort)
+                    [ "CsApp"; "CsMiddle"; "FsCore"; "FsMiddle" ]
+                    "every project in both languages")
+        }
+
         test "calling a static method depends on the class that declares it" {
             expectDependsOn "UsesMember" "Functions"
         }

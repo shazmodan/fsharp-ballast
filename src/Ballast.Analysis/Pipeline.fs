@@ -15,7 +15,8 @@ let analyse (options: AnalyseOptions) (path: string) : Result<ComponentMetrics l
         check solution
         |> Result.map (fun results ->
             let fsharp = SymbolExtractor.extract solution results.FSharp
-            let csharp = CSharpExtractor.extract results.CSharp
+            // check gives the compilations in the order of CSharpProjects.
+            let csharp = CSharpExtractor.extract (List.zip solution.CSharpProjects results.CSharp)
 
             let merged =
                 Extraction.merge options.IncludeExternal [

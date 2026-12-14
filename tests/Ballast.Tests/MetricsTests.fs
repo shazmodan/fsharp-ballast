@@ -13,6 +13,7 @@ let options =
 let declaration abstraction ns name =
     { Key = { Assembly = "App"; Path = ns; Name = name }
       Project = "App"
+      ProjectPath = "/repo/src/App/App.fsproj"
       NamespacePath = ns
       ModulePath = None
       FunctionalAbstraction = abstraction
@@ -198,6 +199,25 @@ let tests =
             Expect.equal (lib.Nc, lib.Ca, lib.Ce) (1, 1, 0) "Lib"
         }
 
+        test "a component carries the path of its project, at every level" {
+            let libPath = "/repo/src/Lib/Lib.fsproj"
+            let api = concrete "App.Api" "Api"
+            let core = { concrete "Lib.Core" "Core" with Project = "Lib"; ProjectPath = libPath }
+            let edges = [ api => core ]
+
+            for level in [ Level.Project; Level.Namespace; Level.Module ] do
+                let paths =
+                    calculate { options with Level = level } [ api; core ] edges
+                    |> List.map (fun c -> c.Name, c.ProjectPath)
+                    |> List.sort
+
+                Expect.equal
+                    paths
+                    [ (if level = Level.Project then "App" else "App::App.Api"), "/repo/src/App/App.fsproj"
+                      (if level = Level.Project then "Lib" else "Lib::Lib.Core"), libPath ]
+                    $"{level}"
+        }
+
         test "module level splits modules out and leaves other declarations in their namespace" {
             let inModule = { concrete "App.Domain" "Price" with ModulePath = Some "App.Domain.Pricing" }
             let inNamespace = concrete "App.Domain" "Order"
@@ -315,7 +335,7 @@ let tests =
 
         test "summary averages defined distances and counts isolated components" {
             let row =
-                { Name = "row"; Nc = 1; Na = 0; Ca = 0; Ce = 0
+                { Name = "row"; ProjectPath = "row.fsproj"; Nc = 1; Na = 0; Ca = 0; Ce = 0
                   A = Some 0.0; I = Some 0.0; D = Some 0.0; E = Some 0.0
                   DataShare = Some 0.0; Zone = None; Penalty = Some 0.0 }
 
@@ -399,7 +419,7 @@ let tests =
 
         test "the balance score is 100 minus the penalty averaged over declarations" {
             let row =
-                { Name = "row"; Nc = 1; Na = 0; Ca = 0; Ce = 0
+                { Name = "row"; ProjectPath = "row.fsproj"; Nc = 1; Na = 0; Ca = 0; Ce = 0
                   A = Some 0.0; I = Some 0.0; D = Some 0.0; E = Some 0.0
                   DataShare = Some 0.0; Zone = None; Penalty = Some 0.0 }
 

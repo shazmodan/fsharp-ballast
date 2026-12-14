@@ -22,6 +22,9 @@ type EffectSignal =
 type Declaration =
     { Key: DeclarationKey
       Project: string
+      /// The full path of the project file. Unlike Project, the assembly name, it tells apart two projects
+      /// with the same name.
+      ProjectPath: string
       NamespacePath: string
       ModulePath: string option
       FunctionalAbstraction: Abstraction
@@ -85,6 +88,8 @@ type Zone =
 
 type ComponentMetrics =
     { Name: string
+      /// The full path of the file of the project the component is in.
+      ProjectPath: string
       Nc: int
       Na: int
       Ca: int

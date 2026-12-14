@@ -66,6 +66,32 @@ let private text (element: JsonElement) (name: string) =
     | value when value.ValueKind = JsonValueKind.Null -> None
     | value -> Some(value.GetString())
 
+/// A component of the project at /clone/<project>/<project>.fsproj.
+let private row project name nc penalty =
+    { HtmlReportTests.row name 0.0 0.0 0.0 None with
+        ProjectPath = $"/clone/{project}/{project}.fsproj"
+        Nc = nc
+        Penalty = Some penalty }
+
+let private analysed name rows =
+    { solution name Passed None true with Report = Some(HtmlReportTests.report "functional" rows) }
+
+let private repositoryWith name solutions =
+    { List.head results with
+        Selection = selection "Shop" name
+        Status = Passed
+        Solutions = solutions }
+
+let private score (element: JsonElement) =
+    match element.GetProperty "balanceScore" with
+    | value when value.ValueKind = JsonValueKind.Null -> None
+    | value -> Some(value.GetInt32())
+
+/// The balance score of a repository with these solutions, and of a run of only that repository.
+let private repositoryScores solutions =
+    use document = JsonDocument.Parse(Combined.json id (info true) [ repositoryWith "Orders" solutions ])
+    score (document.RootElement.GetProperty("repositories")[0]), score (document.RootElement.GetProperty "summary")
+
 [<Tests>]
 let tests =
     testList "Combined" [
@@ -188,40 +214,74 @@ let tests =
             Expect.equal (components[0].GetProperty("name").GetString()) "App::Bad\uFFFD***" "cleaned"
         }
 
-        test "each repository and the whole run have a balance score over their components" {
-            let row name nc penalty =
-                { HtmlReportTests.row name 0.0 0.0 0.0 None with Nc = nc; Penalty = Some penalty }
-
-            let analysed name rows =
-                { solution name Passed None true with Report = Some(HtmlReportTests.report "functional" rows) }
-
-            let repositoryWith name solutions =
-                { List.head results with
-                    Selection = selection "Shop" name
-                    Status = Passed
-                    Solutions = solutions }
-
+        test "each repository and the whole run have a balance score that counts each project once" {
             let scored =
-                // Shared appears in both of Orders' solutions and counts once for each: 100 * (1 - 4/7).
-                [ repositoryWith "Orders" [ analysed "A.sln" [ row "Shared" 2 1.0; row "Api" 2 0.0 ]
-                                            analysed "B.sln" [ row "Shared" 2 1.0; row "Cli" 1 0.0 ]
+                // Shared is in both of Orders' solutions, which hold two projects each, so A.sln's copy is
+                // used: 100 * (1 - 2/5).
+                [ repositoryWith "Orders" [ analysed "A.sln" [ row "Shared" "Shared" 2 1.0; row "Api" "Api" 2 0.0 ]
+                                            analysed "B.sln" [ row "Shared" "Shared" 2 0.5; row "Cli" "Cli" 1 0.0 ]
                                             solution "C.sln" Failed (Some "compile errors") false ]
-                  repositoryWith "Billing" [ analysed "Billing.sln" [ row "Shared" 5 0.0 ] ]
+                  repositoryWith "Billing" [ analysed "Billing.sln" [ row "Shared" "Shared" 5 0.0 ] ]
                   List.item 1 results ] // Docs, skipped
 
             use document = JsonDocument.Parse(Combined.json id (info true) scored)
             let root = document.RootElement
-            let score (element: JsonElement) =
-                match element.GetProperty "balanceScore" with
-                | value when value.ValueKind = JsonValueKind.Null -> None
-                | value -> Some(value.GetInt32())
 
             Expect.equal
                 (root.GetProperty("repositories").EnumerateArray() |> Seq.map score |> List.ofSeq)
-                [ Some 43; Some 100; None ]
+                [ Some 60; Some 100; None ]
                 "per repository; none without an analysed solution"
 
-            // Every repository's components, Billing's Shared included: 100 * (1 - 4/12).
-            Expect.equal (score (root.GetProperty "summary")) (Some 67) "whole run"
+            // Every repository's projects, Billing's Shared included as it is another repository's: 100 * (1 - 2/10).
+            Expect.equal (score (root.GetProperty "summary")) (Some 80) "whole run"
+        }
+
+        test "two different projects with the same name both count" {
+            let common folder penalty =
+                { row "Common" "Common" 2 penalty with ProjectPath = $"/clone/{folder}/Common/Common.fsproj" }
+
+            let scores =
+                repositoryScores [ analysed "Web.sln" [ common "web" 1.0 ]; analysed "Jobs.sln" [ common "jobs" 0.0 ] ]
+
+            Expect.equal scores (Some 50, Some 50) "100 * (1 - 2/4)"
+        }
+
+        test "a shared project's numbers come from the solution where the most depends on it, whatever the order" {
+            let withCa ca (c: ComponentMetrics) = { c with Ca = ca }
+
+            // A-big.sln has more projects and sorts first, but less of it depends on Shared. Ca is summed over
+            // the project's components: 2 here against 1 there.
+            let uses =
+                analysed "B-uses.sln" [ withCa 1 (row "Shared" "Shared::One" 2 1.0)
+                                        withCa 1 (row "Shared" "Shared::Two" 2 1.0)
+                                        withCa 0 (row "Api" "Api::Web" 2 0.0) ]
+
+            let big =
+                analysed "A-big.sln" [ withCa 1 (row "Shared" "Shared::One" 2 0.0)
+                                       withCa 0 (row "X" "X" 1 0.0)
+                                       withCa 0 (row "Y" "Y" 1 0.0)
+                                       withCa 0 (row "Z" "Z" 1 0.0) ]
+
+            Expect.equal (repositoryScores [ uses; big ]) (Some 56, Some 56) "100 * (1 - 4/9)"
+            Expect.equal (repositoryScores [ big; uses ]) (Some 56, Some 56) "listed the other way round"
+        }
+
+        test "of two copies with the same Ca, the one from the solution whose path sorts first is used" {
+            let first = analysed "A.sln" [ row "Shared" "Shared" 2 0.0 ]
+            let second = analysed "B.sln" [ row "Shared" "Shared" 2 1.0 ]
+
+            Expect.equal (repositoryScores [ second; first ]) (Some 100, Some 100) "A.sln's copy"
+            Expect.equal (repositoryScores [ first; second ]) (Some 100, Some 100) "whatever the order"
+        }
+
+        test "a project reached with different casing from two solutions counts once" {
+            let shared = row "Shared" "Shared" 2 1.0
+            let upper = { shared with ProjectPath = shared.ProjectPath.ToUpperInvariant() }
+
+            let scores =
+                repositoryScores [ analysed "A.sln" [ shared; row "Api" "Api" 2 0.0 ]
+                                   analysed "B.sln" [ upper; row "Cli" "Cli" 2 0.0 ] ]
+
+            Expect.equal scores (Some 67, Some 67) "100 * (1 - 2/6), not 100 * (1 - 4/8)"
         }
     ]
