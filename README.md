@@ -791,6 +791,30 @@ The document is written and sent at the end of the run even when some repositori
 - In C#, LINQ query syntax (`from … select`) and the `Dispose` call behind a pattern-based `using` create no dependency.
 - A C# component's project name is its assembly name, which is normally the same as the project name.
 
+## Publishing
+
+Releases go to nuget.org from GitHub Actions ([publish.yml](https://github.com/shazmodan/fsharp-ballast/blob/main/.github/workflows/publish.yml)) with [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): no API key is stored. The publish job gets a short-lived GitHub OIDC token and exchanges it for a nuget.org key that is valid for one hour. It runs no repository code: the package is built and tested in earlier jobs and handed over as an artifact.
+
+One-time setup:
+
+1. On nuget.org, open your user menu, then **Trusted Publishing**, and add a policy: repository owner `shazmodan`, repository `fsharp-ballast`, workflow file `publish.yml` (the file name only), environment `nuget`.
+2. In the GitHub repository, open **Settings → Environments** and create the environment `nuget`:
+   - Under deployment branches and tags, allow only tags matching `v*`.
+   - Add a **required reviewer** (yourself). Every release then waits for your approval. With more than one maintainer, also turn on *Prevent self-review*.
+   - Add a secret `NUGET_USER`: your nuget.org profile name, not your email address.
+3. Under **Settings → Rules → Rulesets**, add a tag ruleset for `v*` that restricts creation, update and deletion to you, and protect `main` so changes arrive through reviewed pull requests.
+
+Why the approval matters: the nuget.org policy trusts whatever `publish.yml` the tagged commit contains. Anyone who can push a tag could tag a commit with an edited workflow that skips the checks. The workflow refuses tags that are not on `main`, but only the required reviewer and the tag ruleset stop an edited workflow. Before approving a run, check that the tag points at the commit on `main` you meant to release.
+
+To release, set `<Version>` in [Ballast.Cli.fsproj](https://github.com/shazmodan/fsharp-ballast/blob/main/src/Ballast.Cli/Ballast.Cli.fsproj), merge it to `main`, then tag that commit and push the tag:
+
+```
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+The workflow fails if the tag does not equal `v<Version>`. After the package is pushed, it creates a GitHub release for the tag with the package attached. A version on nuget.org can be unlisted but never replaced, so every release needs a new version number.
+
 ## License
 
 MIT. See [LICENSE](https://github.com/shazmodan/fsharp-ballast/blob/main/LICENSE).
