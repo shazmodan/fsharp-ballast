@@ -54,3 +54,20 @@ let printable (text: string) =
     text
 
 let hasWildcards (pattern: string) = pattern.Contains '*' || pattern.Contains '?'
+
+/// Text with every unpaired surrogate replaced by U+FFFD, so that it can be written as UTF-8 and JSON.
+let wellFormed (text: string) =
+    let builder = Text.StringBuilder(text.Length)
+    let mutable i = 0
+
+    while i < text.Length do
+        let c = text[i]
+
+        if Char.IsHighSurrogate c && i + 1 < text.Length && Char.IsLowSurrogate text[i + 1] then
+            builder.Append(c).Append(text[i + 1]) |> ignore
+            i <- i + 2
+        else
+            builder.Append(if Char.IsSurrogate c then '\uFFFD' else c) |> ignore
+            i <- i + 1
+
+    builder.ToString()

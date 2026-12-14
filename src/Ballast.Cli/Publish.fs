@@ -21,25 +21,6 @@ let redact (secrets: string list) (text: string) =
             text.Replace(header, "***").Replace(header.Substring "Basic ".Length, "***").Replace(secret, "***"))
         text
 
-/// Fills in {project}, {repo}, {solution} and {commit} in a URL template, URL-encoding each value.
-/// A value of . or .. is encoded too, so it cannot move up a level in the URL's path.
-let expandUrl (template: string) (project: string) (repo: string) (solution: string) (commit: string) =
-    let encode (value: string) =
-        if value <> "" && value.Trim('.') = "" then
-            String.replicate value.Length "%2E"
-        else
-            Uri.EscapeDataString value
-
-    template
-        .Replace("{project}", encode project)
-        .Replace("{repo}", encode repo)
-        .Replace("{solution}", encode solution)
-        .Replace("{commit}", encode commit)
-
-/// The file name of a solution's report: its path with / as _, made safe, plus .json.
-let reportFileName (solution: string) =
-    Names.safe (solution.Replace('\\', '/').Replace('/', '_')) + ".json"
-
 let private shortened (text: string) =
     let text = text.Trim()
     if text.Length > 200 then text.Substring(0, 200) + "…" else text
@@ -72,28 +53,13 @@ let toUrl (client: HttpClient) (method: HttpMethod) (token: string option) (url:
         if response.IsSuccessStatusCode then
             Ok()
         else
-            let body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-            Error $"publishing to {shown url} failed with {int response.StatusCode} {response.ReasonPhrase}: {redact secrets (shortened body)}"
+            // Only the start of the body is read, so a huge error response cannot use up memory.
+            use reader = new StreamReader(response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+            let buffer = Array.zeroCreate<char> 1024
+            let body = String(buffer, 0, reader.ReadBlock(buffer, 0, buffer.Length))
+            Error $"publishing to {shown url} failed with {int response.StatusCode} {response.ReasonPhrase}: {shortened (redact secrets body)}"
     with
     | :? HttpRequestException
     | :? Threading.Tasks.TaskCanceledException
     | :? UriFormatException
     | :? InvalidOperationException as problem -> Error $"publishing to {shown url} failed: {redact secrets problem.Message}"
-
-/// Writes the report to <directory>/<project>/<repo>/<solution path with / as _>.json and returns that path.
-let toDirectory (directory: string) (project: string) (repo: string) (solution: string) (json: string) : Result<string, string> =
-    let parts = [ Names.safe project; Names.safe repo; reportFileName solution ]
-
-    match parts |> List.tryFind (Names.usable >> not) with
-    | Some name -> Error $"\"{name}\" cannot be used as a folder or file name."
-    | None ->
-
-    try
-        let folder = Path.Combine(directory, parts[0], parts[1])
-        Directory.CreateDirectory folder |> ignore
-        let path = Path.Combine(folder, parts[2])
-        File.WriteAllText(path, json)
-        Ok path
-    with
-    | :? IOException
-    | :? UnauthorizedAccessException as problem -> Error $"writing the report to {directory} failed: {problem.Message}"

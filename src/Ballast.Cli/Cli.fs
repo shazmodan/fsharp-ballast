@@ -114,8 +114,7 @@ let private analyse (settings: Settings) (path: string) : Result<Reports.Report,
               Profile = settings.ProfileName
               DistanceThreshold = settings.Options.Metrics.DistanceThreshold
               Components = shown |> List.sortBy reportOrder
-              Summary = Metrics.summarize shown
-              Source = None }
+              Summary = Metrics.summarize shown }
 
 /// The lines that explain why a report trips --max-distance or --fail-on-zone; empty when it passes.
 let private gateLines (settings: Settings) (report: Reports.Report) : string list =
@@ -140,8 +139,7 @@ let private gateLines (settings: Settings) (report: Reports.Report) : string lis
               $"  {row.Name} ({Reports.zoneName row.Zone.Value})" ]
 
 let private batchOnlyOptions (arguments: ParseResults<Arguments>) =
-    [ arguments.Contains Output_Dir, "--output-dir"
-      arguments.Contains Publish_Url, "--publish-url"
+    [ arguments.Contains Publish_Url, "--publish-url"
       arguments.Contains Publish_Method, "--publish-method"
       arguments.Contains Token_Env, "--token-env"
       arguments.Contains Publish_Token_Env, "--publish-token-env"
@@ -199,12 +197,9 @@ let private takeTokens (variables: (string option * string) list) : Result<strin
         | _, Some _ -> Error $"ERROR: the environment variable {name} is not set."
         | _, None -> Ok None)
 
-let private validPublishUrl (template: string) =
-    match Uri.TryCreate(Publish.expandUrl template "project" "repo" "solution" "commit", UriKind.Absolute) with
-    | true, uri -> uri.Scheme = Uri.UriSchemeHttps || uri.Scheme = Uri.UriSchemeHttp
-    | _ -> false
-
-let private validAdoUrl (url: string) =
+/// Whether a URL given for --ado-url or --publish-url is absolute http(s) without credentials; tokens are
+/// passed through the environment instead.
+let private validServiceUrl (url: string) =
     match Uri.TryCreate(url, UriKind.Absolute) with
     | true, uri -> (uri.Scheme = Uri.UriSchemeHttps || uri.Scheme = Uri.UriSchemeHttp) && uri.UserInfo = ""
     | _ -> false
@@ -228,23 +223,27 @@ let private readFilter (explicitFile: string option) (stdout: TextWriter) : Resu
         | Error message -> Error $"Could not read the filter {file}: {message}"
 
 let private executeBatch (arguments: ParseResults<Arguments>) (adoUrl: string) (stdout: TextWriter) (stderr: TextWriter) =
-    let outputDir = arguments.TryGetResult Output_Dir
+    let output = arguments.TryGetResult Output
     let publishUrl = arguments.TryGetResult Publish_Url
     let isHttps (url: string) = Uri(url).Scheme = Uri.UriSchemeHttps
 
     let checks =
         if arguments.Contains Format then
-            Error "ERROR: --format cannot be used with --ado-url; reports are always JSON."
-        elif arguments.Contains Output then
-            Error "ERROR: --output cannot be used with --ado-url; use --output-dir."
-        elif outputDir.IsNone && publishUrl.IsNone then
-            Error "ERROR: --ado-url needs --output-dir, --publish-url or both."
-        elif not (validAdoUrl adoUrl) then
+            Error "ERROR: --format cannot be used with --ado-url; the run's document is always JSON."
+        elif output.IsNone && publishUrl.IsNone then
+            Error "ERROR: --ado-url needs --output, --publish-url or both."
+        elif
+            publishUrl
+            |> Option.exists (fun url -> [ "{project}"; "{repo}"; "{solution}"; "{commit}" ] |> List.exists url.Contains)
+        then
+            Error "ERROR: --publish-url no longer takes {project}, {repo}, {solution} or {commit}; it receives one document for the whole run."
+        elif not (validServiceUrl adoUrl) then
             Error "ERROR: --ado-url must be an absolute http or https URL without credentials."
-        elif publishUrl |> Option.exists (validPublishUrl >> not) then
-            Error "ERROR: --publish-url must be an absolute http or https URL."
+        elif publishUrl |> Option.exists (validServiceUrl >> not) then
+            Error "ERROR: --publish-url must be an absolute http or https URL without credentials; use --publish-token-env for a token."
         else
-            // Both tokens are taken first, so they leave the environment even when a later check fails.
+            // Both tokens are taken before the filter and the settings are checked, so they leave the environment
+            // even when one of those checks fails. The argument checks above exit before anything runs.
             let tokenEnv = arguments.TryGetResult Token_Env
             let publishTokenEnv = arguments.TryGetResult Publish_Token_Env
 
@@ -299,49 +298,73 @@ let private executeBatch (arguments: ParseResults<Arguments>) (adoUrl: string) (
                 | PublishMethodOption.Put -> Net.Http.HttpMethod.Put
                 | PublishMethodOption.Post -> Net.Http.HttpMethod.Post
 
-            let oneReportPerRepository = publishUrl |> Option.exists (fun url -> not (url.Contains "{solution}"))
-
             let listSolutions (selection: Filter.Selection) =
                 AzureDevOps.listSolutions client adoUrl token selection.Repository selection.Branch
-                |> Result.bind (fun solutions ->
-                    if oneReportPerRepository && solutions.Length > 1 then
-                        let names = String.concat ", " solutions
-
-                        Error
-                            $"it has {solutions.Length} solutions ({names}), but --publish-url has no {{solution}}, so their reports would overwrite each other."
-                    else
-                        Ok solutions)
 
             let clone (selection: Filter.Selection) target =
                 AzureDevOps.cloneUrl adoUrl selection.Repository
                 |> Result.bind (fun url -> Git.clone token url selection.Branch target)
 
-            let publish (selection: Filter.Selection) (clone: Git.CloneInfo) (solution: string) (json: string) =
-                let project = selection.Repository.Project
-                let repo = selection.Repository.Name
-
-                let toDirectory () =
-                    match outputDir with
-                    | Some directory -> Publish.toDirectory directory project repo solution json |> Result.map ignore
-                    | None -> Ok()
-
-                let toUrl () =
-                    match publishUrl with
-                    | Some template ->
-                        Publish.toUrl client method publishToken (Publish.expandUrl template project repo solution clone.Commit) json
-                    | None -> Ok()
-
-                toDirectory () |> Result.bind toUrl
-
             let steps: Batch.Steps =
                 { ListSolutions = listSolutions
                   Clone = clone
-                  Analyse = fun path -> analyse settings path |> Result.map (fun report -> report, gateLines settings report)
-                  Render = Reports.json settings.WithRecommendations
-                  Publish = publish }
+                  Analyse = fun path -> analyse settings path |> Result.map (fun report -> report, gateLines settings report) }
 
-            let exitCode = Batch.run steps secrets (arguments.TryGetResult Work_Dir) selected.Selections stdout stderr
-            if selected.NotFound.IsEmpty then exitCode else 2
+            let results = Batch.run steps secrets (arguments.TryGetResult Work_Dir) selected.Selections stdout stderr
+
+            let info: Combined.RunInfo =
+                { AdoUrl = adoUrl
+                  AnalysedAt = DateTimeOffset.UtcNow
+                  Level = settings.LevelName
+                  Profile = settings.ProfileName
+                  DistanceThreshold = settings.Options.Metrics.DistanceThreshold
+                  WithRecommendations = settings.WithRecommendations
+                  NotFound = selected.NotFound }
+
+            let document =
+                try
+                    Ok(Combined.json (Publish.redact secrets) info results)
+                with problem ->
+                    Error $"could not build the report: {problem.Message}"
+
+            // The document is published even when some repositories failed; the exit code still says so.
+            let written =
+                match document, output with
+                | Error message, _ ->
+                    stderr.WriteLine $"ERROR: {Names.printable (Publish.redact secrets message)}"
+                    false
+                | Ok document, Some file ->
+                    try
+                        let path = Path.GetFullPath file
+                        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+                        File.WriteAllText(path, document)
+                        stdout.WriteLine $"Report written to {Names.printable path}"
+                        true
+                    with problem ->
+                        stderr.WriteLine $"ERROR: could not write {Names.printable file}: {Names.printable problem.Message}"
+                        false
+                | Ok _, None -> true
+
+            let sent =
+                match document, publishUrl with
+                | Error _, _ -> false
+                | Ok document, Some url ->
+                    if Uri(url).Scheme = Uri.UriSchemeHttp then
+                        stderr.WriteLine "Warning: --publish-url is plain http, so the report is sent unencrypted."
+
+                    match Publish.toUrl client method publishToken url document with
+                    | Ok() ->
+                        stdout.WriteLine "Report published."
+                        true
+                    | Error message ->
+                        stderr.WriteLine $"ERROR: {Names.printable (Publish.redact secrets message)}"
+                        false
+                | Ok _, None -> true
+
+            if not selected.NotFound.IsEmpty || not written || not sent then
+                2
+            else
+                Batch.exitCode results
 
 let private execute (arguments: ParseResults<Arguments>) (usage: string) (stdout: TextWriter) (stderr: TextWriter) =
     match arguments.TryGetResult Path, arguments.TryGetResult Ado_Url with

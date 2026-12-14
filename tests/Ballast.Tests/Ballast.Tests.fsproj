@@ -16,12 +16,12 @@
     <Compile Include="CliTests.fs" />
     <Compile Include="HtmlReportTests.fs" />
     <Compile Include="NamesTests.fs" />
-    <Compile Include="ReportsTests.fs" />
     <Compile Include="PublishTests.fs" />
     <Compile Include="AzureDevOpsTests.fs" />
     <Compile Include="FilterTests.fs" />
     <Compile Include="GitTests.fs" />
     <Compile Include="BatchTests.fs" />
+    <Compile Include="CombinedTests.fs" />
     <Compile Include="BatchCliTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

@@ -36,7 +36,7 @@ type private RecordingHandler(status: HttpStatusCode, responseBody: string) =
         }
 
 /// An HTTP server on loopback that answers successive requests with the given raw responses (each closing
-/// the connection), and hands back the request heads it received.
+/// the connection), and hands back each request it received: the head, a blank line, then the body.
 let stubServerSequence (responses: string list) =
     let listener = new TcpListener(IPAddress.Loopback, 0)
     listener.Start()
@@ -56,10 +56,29 @@ let stubServerSequence (responses: string list) =
                     let! count = stream.ReadAsync(buffer, 0, buffer.Length)
                     received.Append(Encoding.ASCII.GetString(buffer, 0, count)) |> ignore
 
+                // Read the rest of the body, as long as Content-Length says.
+                let text = received.ToString()
+                let headEnd = text.IndexOf "\r\n\r\n"
+                let head = text.Substring(0, headEnd)
+
+                let length =
+                    head.Split("\r\n")
+                    |> Array.tryPick (fun line ->
+                        if line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) then
+                            Some(int (line.Substring("Content-Length:".Length).Trim()))
+                        else
+                            None)
+                    |> Option.defaultValue 0
+
+                let body = Collections.Generic.List<byte>(Encoding.ASCII.GetBytes(text.Substring(headEnd + 4)))
+
+                while body.Count < length do
+                    let! count = stream.ReadAsync(buffer, 0, buffer.Length)
+                    body.AddRange(buffer[.. count - 1])
+
                 let bytes = Encoding.UTF8.GetBytes response
                 do! stream.WriteAsync(bytes, 0, bytes.Length)
-                let text = received.ToString()
-                heads.Add(text.Substring(0, text.IndexOf "\r\n\r\n"))
+                heads.Add(head + "\r\n\r\n" + Encoding.UTF8.GetString(body.ToArray()))
 
             listener.Stop()
             return List.ofSeq heads
@@ -79,18 +98,6 @@ let stubServer (response: string) =
 [<Tests>]
 let tests =
     testList "Publish" [
-        test "the URL template is filled in with URL-encoded values" {
-            let url =
-                Publish.expandUrl "https://reports.example/{project}/{repo}/{solution}?commit={commit}" "My Project" "Repo/1" "src/App.sln" "abc123"
-
-            Expect.equal url "https://reports.example/My%20Project/Repo%2F1/src%2FApp.sln?commit=abc123" "url"
-        }
-
-        test "a value of . or .. cannot move up a level in the URL" {
-            let url = Publish.expandUrl "https://reports.example/{project}/{repo}/x.json" ".." "." "a.sln" "c"
-            Expect.equal url "https://reports.example/%2E%2E/%2E/x.json" "url"
-        }
-
         test "a report is sent with the chosen method, as JSON, with the token as Basic authentication" {
             let handler = new RecordingHandler(HttpStatusCode.Created, "")
             use client = new HttpClient(handler)
@@ -146,6 +153,14 @@ let tests =
             Expect.stringContains error "https://reports.example/Repo.json" "names the endpoint"
         }
 
+        test "a token at the edge of the shortened body is still removed" {
+            let handler = new RecordingHandler(HttpStatusCode.BadRequest, String.replicate 196 "x" + "s3cret")
+            use client = new HttpClient(handler)
+
+            let error = Expect.wantError (Publish.toUrl client HttpMethod.Put (Some "s3cret") "https://reports.example/r.json" "{}") "failed"
+            Expect.isFalse (error.Contains "s3c") "no part of the token"
+        }
+
         test "a redirect is not followed and counts as a failure" {
             let port, _ =
                 stubServer "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -155,14 +170,4 @@ let tests =
             Expect.stringContains error "302" "status"
         }
 
-        test "a report is written to <project>/<repo>/<solution path>.json, with unsafe characters replaced" {
-            let directory = Path.Combine(Path.GetTempPath(), "ballast-tests", Guid.NewGuid().ToString "N", "out")
-
-            try
-                let path = Expect.wantOk (Publish.toDirectory directory "My Shop" "Orders" "src/Orders.sln" """{"a":1}""") "written"
-                Expect.equal path (Path.Combine(directory, "My_Shop", "Orders", "src_Orders.sln.json")) "path"
-                Expect.equal (File.ReadAllText path) """{"a":1}""" "content"
-            finally
-                Directory.Delete(Path.GetDirectoryName directory, true)
-        }
     ]

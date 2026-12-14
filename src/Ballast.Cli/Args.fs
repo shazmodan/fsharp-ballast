@@ -46,7 +46,6 @@ type Arguments =
     | No_Recommendations
     | Ado_Url of url: string
     | [<CustomCommandLine("--filter")>] Repo_Filter of file: string
-    | Output_Dir of dir: string
     | Publish_Url of template: string
     | Publish_Method of method: PublishMethodOption
     | Token_Env of name: string
@@ -60,7 +59,7 @@ type Arguments =
             | Level _ -> "what counts as a component: project, namespace or module (default: namespace)."
             | Profile _ -> "what counts as abstract: functional or classic (default: functional)."
             | Format _ -> "report format: table, json, csv or html (default: table)."
-            | Output _ -> "write the report to this file instead of the console."
+            | Output _ -> "write the report to this file instead of the console; with --ado-url, the run's combined JSON document."
             | Include_Tests -> "include test projects, which are left out by default."
             | Include_External -> "count dependencies on NuGet packages as coupling."
             | Exclude _ -> "leave components whose name matches this glob out of the report. Repeatable."
@@ -77,9 +76,8 @@ type Arguments =
                 "Azure DevOps mode: analyse every solution in the repositories under this collection or project URL instead of a path."
             | Repo_Filter _ ->
                 "with --ado-url, analyse only the repositories this JSON filter names (default: ./repos.json when it exists)."
-            | Output_Dir _ -> "with --ado-url, write each report to <dir>/<project>/<repo>/<solution>.json."
             | Publish_Url _ ->
-                "with --ado-url, send each JSON report to this http(s) URL; {project}, {repo}, {solution} and {commit} are filled in."
+                "with --ado-url, send the run's combined JSON document to this http(s) URL."
             | Publish_Method _ -> "with --publish-url, the HTTP method: put or post (default: put)."
             | Token_Env _ -> "with --ado-url, the environment variable that holds the personal access token (default: BALLAST_PAT)."
             | Publish_Token_Env _ -> "with --publish-url, the environment variable that holds the token for the URL (default: the clone token)."

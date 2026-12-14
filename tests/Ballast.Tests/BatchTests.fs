@@ -24,16 +24,14 @@ type private Outcome =
     { ExitCode: int
       Output: string
       Errors: string
-      /// (repository, solution, json) for each report published.
-      Published: (string * string * string) list
+      Results: Batch.RepositoryResult list
       Cloned: string list }
 
 /// A fake world. Repositories have the solutions in `solutions` (default one, App.sln); a repository named
-/// "NoClone" fails to clone, "Throws" throws while analysing, "Echo" fails to publish with the token in the
+/// "NoClone" fails to clone, "Throws" throws while analysing, "Echo" fails to clone with the token in the
 /// message, "Command" fails with a logging command in the message, "Undiscoverable" fails to list its files.
 /// A solution named Gated.sln trips a gate and Broken.sln fails to analyse.
 let private runBatchIn workDir (solutions: Map<string, string list>) (selections: Selection list) =
-    let published = ResizeArray()
     let cloned = ResizeArray()
 
     let steps: Batch.Steps =
@@ -47,6 +45,10 @@ let private runBatchIn workDir (solutions: Map<string, string list>) (selections
             fun s target ->
                 if s.Repository.Name = "NoClone" then
                     Error "git clone failed with exit code 128: repository not found"
+                elif s.Repository.Name = "Echo" then
+                    Error("git clone failed: server echoed s3cret and " + Publish.basicAuthorization "s3cret")
+                elif s.Repository.Name = "Command" then
+                    Error "server said ##vso[task.setvariable variable=x]y"
                 elif s.Repository.Name = "MarkerBlocked" then
                     // A folder where the marker file goes makes writing the marker fail.
                     Directory.CreateDirectory(Path.Combine(target, ".git", "fsharp-ballast-clone")) |> ignore
@@ -66,30 +68,29 @@ let private runBatchIn workDir (solutions: Map<string, string list>) (selections
                 | _ when path.Contains "Throws" -> failwith "MSBuild blew up"
                 | "Broken.sln" -> Error "Project Broken has compile errors"
                 | "Gated.sln" -> Ok(emptyReport, [ "  Gated::Core (D = 0.900)" ])
-                | _ -> Ok(emptyReport, [])
-          Render = Reports.json false
-          Publish =
-            fun s _ solution json ->
-                match s.Repository.Name with
-                | "Echo" -> Error("publishing failed with 401: server echoed s3cret and " + Publish.basicAuthorization "s3cret")
-                | "Command" -> Error "server said ##vso[task.setvariable variable=x]y"
-                | name ->
-                    published.Add(name, solution, json)
-                    Ok() }
+                | _ -> Ok(emptyReport, []) }
 
     use output = new StringWriter()
     use errors = new StringWriter()
-    let exitCode = Batch.run steps [ "s3cret" ] workDir selections output errors
+    let results = Batch.run steps [ "s3cret" ] workDir selections output errors
 
-    { ExitCode = exitCode
+    { ExitCode = Batch.exitCode results
       Output = output.ToString()
       Errors = errors.ToString()
-      Published = List.ofSeq published
+      Results = results
       Cloned = List.ofSeq cloned }
 
 let private runBatch solutions names = runBatchIn None solutions (names |> List.map selection)
 
-let private publishedPairs outcome = outcome.Published |> List.map (fun (repo, solution, _) -> repo, solution)
+/// (repository, solution) for each solution that was analysed.
+let private publishedPairs outcome =
+    [ for repository in outcome.Results do
+          for solution in repository.Solutions do
+              if solution.Report.IsSome then
+                  repository.Selection.Repository.Name, solution.Solution ]
+
+let private statuses outcome =
+    outcome.Results |> List.map (fun r -> r.Selection.Repository.Name, r.Status, r.Reason)
 
 [<Tests>]
 let tests =
@@ -103,17 +104,21 @@ let tests =
             Expect.stringContains outcome.Output "Shop/Orders src/Orders.sln: OK" "progress"
         }
 
-        test "the published report says which project, repository, branch, commit and solution it came from" {
-            let outcome = runBatchIn None Map.empty [ { selection "Orders" with Branch = Some "release" } ]
-            let _, _, json = outcome.Published.Head
-            use document = JsonDocument.Parse json
-            let source = document.RootElement.GetProperty "source"
-            let text (name: string) = source.GetProperty(name).GetString()
+        test "each repository's result has its commit, status and solutions" {
+            let outcome = runBatch (Map [ "Orders", [ "App.sln"; "Gated.sln"; "Broken.sln" ] ]) [ "Orders"; "Docs"; "NoClone" ]
+            let solutionsOf name = (outcome.Results |> List.find (fun r -> r.Selection.Repository.Name = name)).Solutions
 
             Expect.equal
-                (text "project", text "repository", text "branch", text "commit", text "solution")
-                ("Shop", "Orders", "release", "c0ffee", "App.sln")
-                "source"
+                (outcome.Results |> List.map (fun r -> r.Selection.Repository.Name, r.Commit, r.Status))
+                [ "Orders", Some "c0ffee", Batch.Failed; "Docs", Some "c0ffee", Batch.Passed; "NoClone", None, Batch.Failed ]
+                "repositories"
+
+            Expect.equal
+                (solutionsOf "Orders" |> List.map (fun s -> s.Solution, s.Status, s.Reason, s.Report.IsSome))
+                [ "App.sln", Batch.Passed, None, true
+                  "Gated.sln", Batch.Gated, Some "  Gated::Core (D = 0.900)", true
+                  "Broken.sln", Batch.Failed, Some "Project Broken has compile errors", false ]
+                "solutions"
         }
 
         test "a repository without solutions is skipped, not cloned, and does not fail the run" {
@@ -122,13 +127,14 @@ let tests =
             Expect.equal outcome.ExitCode 0 "exit code"
             Expect.stringContains outcome.Output "Shop/Docs: SKIPPED: no .sln or .slnx" "progress"
             Expect.equal outcome.Cloned [ "Orders" ] "only Orders cloned"
+            Expect.equal (statuses outcome |> List.head) ("Docs", Batch.Skipped, Some "no .sln or .slnx") "in the result"
         }
 
         test "a filter path is analysed instead of the solutions found" {
             let outcome =
                 runBatchIn None (Map [ "Orders", [ "Other.sln" ] ]) [ { selection "Orders" with Path = Some "src/Orders.fsproj" } ]
 
-            Expect.equal (publishedPairs outcome) [ "Orders", "src/Orders.fsproj" ] "published"
+            Expect.equal (publishedPairs outcome) [ "Orders", "src/Orders.fsproj" ] "analysed"
         }
 
         test "a repository whose files cannot be listed fails and the rest continue" {
@@ -145,6 +151,7 @@ let tests =
             Expect.equal outcome.ExitCode 2 "exit code"
             Expect.equal (publishedPairs outcome) [ "Orders", "App.sln"; "Billing", "App.sln" ] "published"
             Expect.stringContains outcome.Errors "Shop/NoClone: FAILED: git clone failed" "failure"
+            Expect.equal (List.item 1 (statuses outcome)) ("NoClone", Batch.Failed, Some "git clone failed with exit code 128: repository not found") "in the result"
         }
 
         test "the worst outcome of a repository's solutions decides the exit code" {
@@ -152,12 +159,12 @@ let tests =
             Expect.equal gated.ExitCode 1 "a gate gives 1"
             Expect.stringContains gated.Output "Shop/Orders Gated.sln: GATE" "progress"
             Expect.stringContains gated.Errors "Gated::Core (D = 0.900)" "gate details"
-            Expect.equal (publishedPairs gated) [ "Orders", "App.sln"; "Orders", "Gated.sln" ] "a gated report is still published"
+            Expect.equal (publishedPairs gated) [ "Orders", "App.sln"; "Orders", "Gated.sln" ] "a gated solution is still analysed"
 
             let broken = runBatch (Map [ "Orders", [ "Gated.sln"; "Broken.sln"; "App.sln" ] ]) [ "Orders" ]
             Expect.equal broken.ExitCode 2 "a failure gives 2"
             Expect.stringContains broken.Errors "Shop/Orders Broken.sln: FAILED: Project Broken has compile errors" "failure"
-            Expect.equal (publishedPairs broken) [ "Orders", "Gated.sln"; "Orders", "App.sln" ] "the other solutions are still published"
+            Expect.equal (publishedPairs broken) [ "Orders", "Gated.sln"; "Orders", "App.sln" ] "the other solutions are still analysed"
         }
 
         test "a step that throws fails only that repository" {
@@ -168,13 +175,16 @@ let tests =
             Expect.stringContains outcome.Errors "MSBuild blew up" "failure"
         }
 
-        test "no failure message shows a token" {
+        test "no failure message shows a token, on the console or in the result" {
             let outcome = runBatch Map.empty [ "Echo" ]
 
             Expect.equal outcome.ExitCode 2 "exit code"
-            Expect.stringContains outcome.Errors "Shop/Echo App.sln: FAILED: publishing failed with 401" "failure"
-            Expect.isFalse ((outcome.Output + outcome.Errors).Contains "s3cret") "no token"
-            Expect.isFalse ((outcome.Output + outcome.Errors).Contains(Publish.basicAuthorization "s3cret")) "no header"
+            Expect.stringContains outcome.Errors "Shop/Echo: FAILED: git clone failed" "failure"
+            let reason = (List.head outcome.Results).Reason |> Option.defaultValue ""
+
+            for text in [ outcome.Output + outcome.Errors; reason ] do
+                Expect.isFalse (text.Contains "s3cret") "no token"
+                Expect.isFalse (text.Contains(Publish.basicAuthorization "s3cret")) "no header"
         }
 
         test "a failure message cannot issue an Azure Pipelines logging command" {
@@ -257,14 +267,6 @@ let tests =
             Expect.equal outcome.ExitCode 2 "exit code"
             Expect.equal (publishedPairs outcome) [ "a b", "App.sln"; "Orders", "App.sln" ] "the first one and the rest are published"
             Expect.stringContains outcome.Errors "Shop/a_b: FAILED: its folder name Shop_a_b is also used by Shop/a b" "says why"
-        }
-
-        test "solutions whose report names would collide fail the repository" {
-            let outcome = runBatch (Map [ "Orders", [ "src/A.sln"; "src_A.sln" ] ]) [ "Orders" ]
-
-            Expect.equal outcome.ExitCode 2 "exit code"
-            Expect.stringContains outcome.Errors "src/A.sln and src_A.sln" "names both"
-            Expect.isEmpty outcome.Published "nothing published"
         }
 
         test "a clone that fails part-way leaves no folder that would block the next run" {

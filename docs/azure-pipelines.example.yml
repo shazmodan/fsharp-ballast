@@ -32,13 +32,13 @@ steps:
   # $(System.CollectionUri) is this collection; use a project URL to analyse only that project.
   - script: >
       fsharp-ballast --ado-url "$(System.CollectionUri)"
-      --output-dir "$(Build.ArtifactStagingDirectory)/ballast"
+      --output "$(Build.ArtifactStagingDirectory)/ballast/ballast.json"
       --profile functional
     displayName: Analyse repositories
     env:
       BALLAST_PAT: $(BALLAST_PAT)
-    # To also send each report to a server, add for example:
-    #   --publish-url "https://reports.example/ballast/{project}/{repo}/{solution}.json" --publish-method put
+    # To also send the document to a server, add for example:
+    #   --publish-url "https://reports.example/ballast/latest.json" --publish-method put
 
   - task: PublishPipelineArtifact@1
     condition: always()

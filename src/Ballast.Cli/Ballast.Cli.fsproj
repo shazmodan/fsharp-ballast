@@ -29,6 +29,7 @@
     <Compile Include="Filter.fs" />
     <Compile Include="Git.fs" />
     <Compile Include="Batch.fs" />
+    <Compile Include="Combined.fs" />
     <Compile Include="Cli.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

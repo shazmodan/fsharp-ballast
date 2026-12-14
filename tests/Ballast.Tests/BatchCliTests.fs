@@ -61,7 +61,7 @@ let tests =
     <| testList "Batch CLI" [
         testList "exit code 2" [
             test "when both a path and --ado-url are given" {
-                expectUsageError (runCli [ "App.sln"; "--ado-url"; "https://ado.example/C"; "--output-dir"; "out" ]) "either a path or --ado-url"
+                expectUsageError (runCli [ "App.sln"; "--ado-url"; "https://ado.example/C"; "--output"; "out.json" ]) "either a path or --ado-url"
             }
 
             test "when neither a path nor --ado-url is given, with the usage" {
@@ -72,32 +72,44 @@ let tests =
 
             test "when --repos is given, which is gone" {
                 // Argu reports the value after an unknown flag as the unrecognized argument.
-                expectUsageError (runCli [ "--repos"; "repos.json"; "--output-dir"; "out" ]) "unrecognized argument"
+                expectUsageError (runCli [ "--repos"; "repos.json"; "--output"; "out.json" ]) "unrecognized argument"
             }
 
             test "when a batch option is used without --ado-url" {
-                expectUsageError (runCli [ "App.sln"; "--output-dir"; "out" ]) "--output-dir can only be used with --ado-url"
+                expectUsageError (runCli [ "App.sln"; "--publish-url"; "https://reports.example/r" ]) "--publish-url can only be used with --ado-url"
                 expectUsageError (runCli [ "App.sln"; "--filter"; "repos.json" ]) "--filter can only be used with --ado-url"
             }
 
             test "when --ado-url has nowhere to put the reports" {
-                expectUsageError (runCli [ "--ado-url"; "https://ado.example/C" ]) "--ado-url needs --output-dir, --publish-url or both"
+                expectUsageError (runCli [ "--ado-url"; "https://ado.example/C" ]) "--ado-url needs --output, --publish-url or both"
+            }
+
+            test "when --output-dir is given, which is gone" {
+                // Argu reports the value after an unknown flag as the unrecognized argument.
+                expectUsageError (runCli [ "--ado-url"; "https://ado.example/C"; "--output-dir"; "reports" ]) "unrecognized argument"
+            }
+
+            test "when --publish-url still has a placeholder" {
+                for placeholder in [ "{project}"; "{repo}"; "{solution}"; "{commit}" ] do
+                    expectUsageError
+                        (runCli [ "--ado-url"; "https://ado.example/C"; "--publish-url"; $"https://reports.example/{placeholder}.json" ])
+                        "no longer takes"
             }
 
             test "when --ado-url is given a report format" {
                 expectUsageError
-                    (runCli [ "--ado-url"; "https://ado.example/C"; "--output-dir"; "out"; "--format"; "html" ])
+                    (runCli [ "--ado-url"; "https://ado.example/C"; "--output"; "out.json"; "--format"; "html" ])
                     "--format cannot be used with --ado-url"
             }
 
             test "when --ado-url is not an http or https URL, or carries credentials" {
-                expectUsageError (runCli [ "--ado-url"; "ftp://ado.example/C"; "--output-dir"; "out" ]) "--ado-url must be"
-                expectUsageError (runCli [ "--ado-url"; "https://me:pw@ado.example/C"; "--output-dir"; "out" ]) "--ado-url must be"
+                expectUsageError (runCli [ "--ado-url"; "ftp://ado.example/C"; "--output"; "out.json" ]) "--ado-url must be"
+                expectUsageError (runCli [ "--ado-url"; "https://me:pw@ado.example/C"; "--output"; "out.json" ]) "--ado-url must be"
             }
 
             test "when a token would be sent to --ado-url over plain http" {
                 withVariable "BALLAST_TEST_TOKEN" "s3cret" (fun () ->
-                    let run = runCli [ "--ado-url"; "http://ado.example/C"; "--output-dir"; "out"; "--token-env"; "BALLAST_TEST_TOKEN" ]
+                    let run = runCli [ "--ado-url"; "http://ado.example/C"; "--output"; "out.json"; "--token-env"; "BALLAST_TEST_TOKEN" ]
                     expectUsageError run "only sent over https")
             }
 
@@ -106,15 +118,21 @@ let tests =
                     let run =
                         runCli
                             [ "--ado-url"; "https://ado.example/C"
-                              "--publish-url"; "http://reports.example/{repo}"
+                              "--publish-url"; "http://reports.example/ballast.json"
                               "--publish-token-env"; "BALLAST_TEST_PUBLISH_TOKEN" ]
 
                     expectUsageError run "only sent over https")
             }
 
             test "when the variable named by --token-env is not set" {
-                let run = runCli [ "--ado-url"; "https://ado.example/C"; "--output-dir"; "out"; "--token-env"; "BALLAST_TEST_UNSET_VARIABLE" ]
+                let run = runCli [ "--ado-url"; "https://ado.example/C"; "--output"; "out.json"; "--token-env"; "BALLAST_TEST_UNSET_VARIABLE" ]
                 expectUsageError run "BALLAST_TEST_UNSET_VARIABLE"
+            }
+
+            test "when --publish-url carries credentials" {
+                expectUsageError
+                    (runCli [ "--ado-url"; "https://ado.example/C"; "--publish-url"; "https://me:pw@reports.example/ballast.json" ])
+                    "--publish-url must be"
             }
 
             test "when --publish-url is not an http or https URL" {
@@ -125,13 +143,13 @@ let tests =
                 GitTests.withTempDirectory (fun root ->
                     let filter = Path.Combine(root, "filter.json")
                     File.WriteAllText(filter, """[ { "path": "a.sln" } ]""")
-                    let run = runCli [ "--ado-url"; "https://ado.example/C"; "--output-dir"; root; "--filter"; filter ]
+                    let run = runCli [ "--ado-url"; "https://ado.example/C"; "--output"; Path.Combine(root, "out.json"); "--filter"; filter ]
                     expectUsageError run "\"name\" is missing")
             }
 
             test "when the filter file does not exist" {
                 let missing = Path.Combine(Path.GetTempPath(), "ballast-tests", "nope.json")
-                expectUsageError (runCli [ "--ado-url"; "https://ado.example/C"; "--output-dir"; "out"; "--filter"; missing ]) "nope.json"
+                expectUsageError (runCli [ "--ado-url"; "https://ado.example/C"; "--output"; "out.json"; "--filter"; missing ]) "nope.json"
             }
 
             test "the same variable may hold both the clone and the publish token" {
@@ -143,7 +161,7 @@ let tests =
                         let run =
                             runCli
                                 [ "--ado-url"; "https://ado.example/C"
-                                  "--publish-url"; "https://reports.example/{repo}"
+                                  "--publish-url"; "https://reports.example/ballast.json"
                                   "--token-env"; "BALLAST_TEST_SHARED_TOKEN"
                                   "--publish-token-env"; "BALLAST_TEST_SHARED_TOKEN"
                                   "--filter"; filter ]
@@ -162,9 +180,9 @@ let tests =
                 let run =
                     runCli
                         [ "--ado-url"; "https://127.0.0.1:9/C"
-                          "--output-dir"; Path.Combine(Path.GetTempPath(), "ballast-tests", "unused")
+                          "--output"; Path.Combine(Path.GetTempPath(), "ballast-tests", "unused.json")
                           "--token-env"; "BALLAST_TEST_TOKEN"
-                          "--publish-url"; "https://reports.example/{repo}/{solution}"
+                          "--publish-url"; "https://reports.example/ballast.json"
                           "--publish-token-env"; "BALLAST_TEST_PUBLISH_TOKEN" ]
 
                 Expect.equal run.ExitCode 2 "listing fails"
@@ -176,22 +194,32 @@ let tests =
                 Environment.SetEnvironmentVariable("BALLAST_TEST_PUBLISH_TOKEN", null)
         }
 
-        test "repositories are listed from --ado-url, and one without solutions is skipped" {
-            let port, requests =
-                stubServerSequence
-                    [ httpResponse "200 OK" (repositoriesBody 0 "127.0.0.1")
-                      httpResponse "200 OK" (itemsBody [ "README.md" ]) ]
+        test "repositories are listed from --ado-url, and one without solutions is skipped in the written document" {
+            GitTests.withTempDirectory (fun root ->
+                let port, requests =
+                    stubServerSequence
+                        [ httpResponse "200 OK" (repositoriesBody 0 "127.0.0.1")
+                          httpResponse "200 OK" (itemsBody [ "README.md" ]) ]
 
-            let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output-dir"; Path.Combine(Path.GetTempPath(), "ballast-tests", "unused") ]
+                let output = Path.Combine(root, "reports", "ballast.json")
+                let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output"; output ]
 
-            Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
-            Expect.stringContains run.Output "Shop/Orders: SKIPPED: no .sln or .slnx" "progress"
+                Expect.equal run.ExitCode 0 $"exit code, errors: {run.Errors}"
+                Expect.stringContains run.Output "Shop/Orders: SKIPPED: no .sln or .slnx" "progress"
 
-            Expect.equal
-                (requests.Result |> List.map (fun head -> head.Split("\r\n")[0]))
-                [ "GET /DefaultCollection/_apis/git/repositories?api-version=7.0 HTTP/1.1"
-                  "GET /DefaultCollection/_apis/git/repositories/1111/items?recursionLevel=Full&api-version=7.0 HTTP/1.1" ]
-                "requests"
+                Expect.equal
+                    (requests.Result |> List.map (fun request -> request.Split("\r\n")[0]))
+                    [ "GET /DefaultCollection/_apis/git/repositories?api-version=7.0 HTTP/1.1"
+                      "GET /DefaultCollection/_apis/git/repositories/1111/items?recursionLevel=Full&api-version=7.0 HTTP/1.1" ]
+                    "requests"
+
+                use document = JsonDocument.Parse(File.ReadAllText output)
+                let repository = document.RootElement.GetProperty("repositories")[0]
+
+                Expect.equal
+                    (repository.GetProperty("repository").GetString(), repository.GetProperty("status").GetString(), repository.GetProperty("reason").GetString())
+                    ("Orders", "skipped", "no .sln or .slnx")
+                    "the document")
         }
 
         test "./repos.json is used as the filter, and a name it lists that does not exist gives exit code 2" {
@@ -199,25 +227,42 @@ let tests =
                 File.WriteAllText(Path.Combine(directory, "repos.json"), """[ { "name": "Ordres" } ]""")
                 let port, _ = stubServerSequence [ httpResponse "200 OK" (repositoriesBody 0 "127.0.0.1") ]
 
-                let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output-dir"; Path.Combine(directory, "out") ]
+                let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output"; Path.Combine(directory, "out.json") ]
 
                 Expect.equal run.ExitCode 2 "exit code"
                 let filter = Path.Combine(Environment.CurrentDirectory, "repos.json")
                 Expect.stringContains run.Output $"Using filter {filter}" "says which filter, in full"
-                Expect.stringContains run.Errors "Ordres: NOT FOUND" "not found")
+                Expect.stringContains run.Errors "Ordres: NOT FOUND" "not found"
+
+                use document = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "out.json")))
+
+                Expect.equal
+                    (document.RootElement.GetProperty("notFound").EnumerateArray() |> Seq.map (fun e -> e.GetString()) |> List.ofSeq)
+                    [ "Ordres" ]
+                    "in the document")
         }
 
-        test "several solutions without {solution} in --publish-url fail the repository before it is cloned" {
-            let port, _ =
+        test "--publish-url receives the whole document once, even when a repository failed" {
+            let port, requests =
                 stubServerSequence
-                    [ httpResponse "200 OK" (repositoriesBody 0 "127.0.0.1")
-                      httpResponse "200 OK" (itemsBody [ "A.sln"; "B.sln" ]) ]
+                    [ httpResponse "200 OK" (repositoriesBody 0 "elsewhere.example")
+                      httpResponse "200 OK" (itemsBody [ "A.sln" ])
+                      httpResponse "201 Created" "" ]
 
-            let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--publish-url"; "http://127.0.0.1:9/{repo}.json" ]
+            let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--publish-url"; $"http://127.0.0.1:{port}/reports/ballast.json" ]
 
-            Expect.equal run.ExitCode 2 "exit code"
-            Expect.stringContains run.Errors "Shop/Orders: FAILED: it has 2 solutions" "failure"
-            Expect.stringContains run.Errors "{solution}" "names the fix"
+            Expect.equal run.ExitCode 2 "the repository failed"
+            Expect.stringContains run.Output "Report published." "published"
+            Expect.stringContains run.Errors "plain http" "warns that the document is sent unencrypted"
+            let all = requests.Result
+            Expect.equal all.Length 3 "two API calls and one publish"
+            let publish = all[2]
+            Expect.stringStarts publish "PUT /reports/ballast.json HTTP/1.1" "request line"
+
+            use document = JsonDocument.Parse(publish.Substring(publish.IndexOf "\r\n\r\n" + 4))
+            let repository = document.RootElement.GetProperty("repositories")[0]
+            Expect.equal (repository.GetProperty("status").GetString()) "failed" "the failure is in the document"
+            Expect.stringContains (repository.GetProperty("reason").GetString()) "not on the --ado-url server" "with its reason"
         }
 
         test "a repository whose clone URL is on another server is not cloned" {
@@ -226,18 +271,18 @@ let tests =
                     [ httpResponse "200 OK" (repositoriesBody 0 "elsewhere.example")
                       httpResponse "200 OK" (itemsBody [ "A.sln" ]) ]
 
-            let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output-dir"; Path.Combine(Path.GetTempPath(), "ballast-tests", "unused") ]
+            let run = runCli [ "--ado-url"; $"http://127.0.0.1:{port}/DefaultCollection"; "--output"; Path.Combine(Path.GetTempPath(), "ballast-tests", "unused.json") ]
 
             Expect.equal run.ExitCode 2 "exit code"
             Expect.stringContains run.Errors "Shop/Orders: FAILED: its clone URL is on http://elsewhere.example" "failure"
         }
 
-        test "a cloned repository's solutions are each analysed and written to the output folder" {
+        test "a cloned repository's solutions are each analysed" {
             withFixture "TwoProjects" (fun source ->
                 File.WriteAllText(Path.Combine(source, ".gitignore"), "bin/\nobj/\n")
                 let commit = GitTests.makeRepository source []
 
-                GitTests.withTempDirectory (fun out ->
+                GitTests.withTempDirectory (fun _ ->
                     let options: Pipeline.AnalyseOptions =
                         { Load =
                             { Restore = true
@@ -260,8 +305,7 @@ let tests =
                                   Profile = "classic"
                                   DistanceThreshold = 0.5
                                   Components = components
-                                  Summary = Metrics.summarize components
-                                  Source = None }
+                                  Summary = Metrics.summarize components }
 
                             report, [])
 
@@ -279,28 +323,22 @@ let tests =
                     let steps: Batch.Steps =
                         { ListSolutions = fun _ -> Ok [ "TwoProjects.slnx"; "App/App.fsproj" ]
                           Clone = fun s target -> Git.clone None s.Repository.RemoteUrl s.Branch target
-                          Analyse = analyse
-                          Render = Reports.json false
-                          Publish =
-                            fun s _ solution json ->
-                                Publish.toDirectory out s.Repository.Project s.Repository.Name solution json |> Result.map ignore }
+                          Analyse = analyse }
 
                     use output = new StringWriter()
                     use errors = new StringWriter()
-                    let exitCode = Batch.run steps [] None [ selection ] output errors
+                    let results = Batch.run steps [] None [ selection ] output errors
 
-                    Expect.equal exitCode 0 $"exit code, errors: {errors}"
+                    Expect.equal (Batch.exitCode results) 0 $"exit code, errors: {errors}"
+                    let repository = List.exactlyOne results
+                    Expect.equal repository.Commit (Some commit) "commit"
 
-                    let componentsIn (file: string) =
-                        use document = JsonDocument.Parse(File.ReadAllText(Path.Combine(out, "Shop", "TwoProjects", file)))
-                        let source = document.RootElement.GetProperty "source"
-                        Expect.equal (source.GetProperty("commit").GetString()) commit "commit"
+                    let componentsIn (solution: string) =
+                        let result = repository.Solutions |> List.find (fun s -> s.Solution = solution)
+                        let report = Expect.wantSome result.Report $"{solution} analysed"
+                        report.Components |> List.map (fun c -> c.Name) |> Set.ofList
 
-                        document.RootElement.GetProperty("components").EnumerateArray()
-                        |> Seq.map (fun c -> c.GetProperty("name").GetString())
-                        |> Set.ofSeq
-
-                    Expect.equal (componentsIn "TwoProjects.slnx.json") (set [ "App"; "Lib" ]) "the solution's projects"
-                    Expect.equal (componentsIn "App_App.fsproj.json") (set [ "App"; "Lib" ]) "the project and what it references"))
+                    Expect.equal (componentsIn "TwoProjects.slnx") (set [ "App"; "Lib" ]) "the solution's projects"
+                    Expect.equal (componentsIn "App/App.fsproj") (set [ "App"; "Lib" ]) "the project and what it references"))
         }
     ]
