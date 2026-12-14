@@ -134,7 +134,7 @@ let private effectfulApiOf (symbol: FSharpSymbol) =
     with _ ->
         None
 
-let private declare project (entity: FSharpEntity) (apiSignals: EffectSignal list) : Declaration =
+let private declare project projectPath (entity: FSharpEntity) (apiSignals: EffectSignal list) : Declaration =
     let functional, classic, isData = Classifier.classify entity
 
     // Interfaces and abstract classes are ports: their effects belong to whoever implements them.
@@ -146,6 +146,7 @@ let private declare project (entity: FSharpEntity) (apiSignals: EffectSignal lis
 
     { Key = keyOf entity
       Project = project
+      ProjectPath = projectPath
       NamespacePath = namespaceOf entity
       ModulePath = modulePathOf entity
       FunctionalAbstraction = functional
@@ -200,6 +201,7 @@ let private extractProject (checker: FSharpChecker) (project: FSharpProjectOptio
             | false, _ -> None
 
     let projectName = Path.GetFileNameWithoutExtension project.ProjectFileName
+    let projectPath = Path.GetFullPath project.ProjectFileName
 
     // Effectful API uses are framework uses, so they are found here, before the framework filter.
     let apiSignals = Dictionary<DeclarationKey, ResizeArray<EffectSignal>>()
@@ -231,7 +233,7 @@ let private extractProject (checker: FSharpChecker) (project: FSharpProjectOptio
         | true, signals -> List.ofSeq signals
         | false, _ -> []
 
-    entitiesByScope.Values |> Seq.map (fun entity -> declare projectName entity (apiSignalsOf entity)) |> Seq.toList,
+    entitiesByScope.Values |> Seq.map (fun entity -> declare projectName projectPath entity (apiSignalsOf entity)) |> Seq.toList,
     edges
 
 /// Classified declarations and every dependency outside the framework, NuGet packages included.

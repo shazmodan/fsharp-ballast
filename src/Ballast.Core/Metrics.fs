@@ -93,6 +93,9 @@ let calculate (options: Options) (declarations: Declaration list) (edges: Edge l
             | _ -> d
 
         { Name = name
+          // Every component name starts with its project's name, so, as long as project names are unique within
+          // the solution, all its members are in one project.
+          ProjectPath = (List.head members).ProjectPath
           Nc = nc
           Na = na
           Ca = ca

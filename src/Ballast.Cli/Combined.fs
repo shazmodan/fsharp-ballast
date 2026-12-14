@@ -31,12 +31,30 @@ let private countedStatuses (results: RepositoryResult list) =
           | [] -> repository.Status
           | solutions -> yield! solutions |> List.map (fun s -> s.Status) ]
 
-/// The components of every analysed solution of a repository. A project in several solutions counts once for
-/// each: its components' numbers differ between solutions, and a name does not tell projects apart.
+/// The components of a repository's analysed solutions, with each project counted once, identified by the path
+/// of its project file: a name does not tell two projects apart. A project's numbers differ between solutions,
+/// since Ca counts only dependents in the solution, so its components come from the solution where its Ca,
+/// summed over its components, is highest; of two copies with the same Ca, the one whose solution path sorts
+/// first. Dependents inside the project count the same in every solution, so those outside it decide.
 let private repositoryComponents (repository: RepositoryResult) =
+    // Lowercased as the loader compares project paths. All of a repository's solutions are in one clone.
+    let projectOf (c: Ballast.Core.ComponentMetrics) = c.ProjectPath.ToLowerInvariant()
+    let dependents (components: Ballast.Core.ComponentMetrics list) = components |> List.sumBy (fun c -> c.Ca)
+
     repository.Solutions
-    |> List.choose (fun solution -> solution.Report)
-    |> List.collect (fun report -> report.Components)
+    |> List.choose (fun solution -> solution.Report |> Option.map (fun report -> solution.Solution, report.Components))
+    |> List.collect (fun (solution, components) ->
+        components |> List.groupBy projectOf |> List.map (fun (project, own) -> project, (solution, own)))
+    |> List.groupBy fst
+    |> List.collect (fun (_, copies) ->
+        copies
+        |> List.map snd
+        |> List.sortWith (fun (solutionA, copyA) (solutionB, copyB) ->
+            match compare (dependents copyB) (dependents copyA) with
+            | 0 -> String.CompareOrdinal(solutionA, solutionB)
+            | more -> more)
+        |> List.head
+        |> snd)
 
 /// A URL without user info, query or fragment, which may carry secrets.
 let private bareUrl (url: string) =

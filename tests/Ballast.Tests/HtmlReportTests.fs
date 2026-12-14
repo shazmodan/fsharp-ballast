@@ -6,6 +6,7 @@ open Ballast.Cli
 
 let row name a i e zone : ComponentMetrics =
     { Name = name
+      ProjectPath = "/repo/App/App.fsproj"
       Nc = 4
       Na = 0
       Ca = 2

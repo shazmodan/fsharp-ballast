@@ -6,6 +6,7 @@ open Ballast.Core
 let private declaration assembly name =
     { Key = { Assembly = assembly; Path = "Space"; Name = name }
       Project = assembly
+      ProjectPath = $"/repo/{assembly}/{assembly}.fsproj"
       NamespacePath = "Space"
       ModulePath = None
       FunctionalAbstraction = Concrete
