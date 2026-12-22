@@ -21,7 +21,8 @@ concurrency:
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
-  # There is no global.json, so the SDK is pinned here, for every job.
+  # There is no global.json, so the SDK to install is named here, for every job. A newer one on the runner is
+  # used before it.
   DOTNET_SDK_VERSION: 10.0.404
 
 jobs:
@@ -120,7 +121,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD.Path "artifacts/$package.$version.nupkg"))
           try {
-            $specs = @($zip.Entries | Where-Object { $_.FullName.EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
+            $specs = @($zip.Entries | Where-Object { [Uri]::UnescapeDataString($_.FullName).EndsWith('.nuspec', [StringComparison]::OrdinalIgnoreCase) })
             if ($specs.Count -ne 1 -or -not [string]::Equals($specs[0].FullName, "$package.nuspec", [StringComparison]::Ordinal)) { Fail "Expected only $package.nuspec in the package" }
             $stream = $specs[0].Open()
             $settings = [Xml.XmlReaderSettings]::new()
@@ -174,6 +175,17 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }} # the upload of the build job, not another of that name
           path: artifacts
+
+      # Again, because this job can be run again later without the one before.
+      - name: Check that the tag was not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$GITHUB_REF_NAME" --jq .sha)
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $sha now, but the package was built from $GITHUB_SHA"
+            exit 1
+          fi
 
       - name: Create the GitHub release
         env:
