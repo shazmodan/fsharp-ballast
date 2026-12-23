@@ -24,6 +24,13 @@ let tests =
             Expect.equal (Names.printable "x\n##vso[task.prependpath]/tmp\r\n.sln\u001b[31m") "x?# #vso[task.prependpath]/tmp??.sln?[31m" "printable"
         }
 
+        test "no line of a text can start a command of a build log" {
+            Expect.equal
+                (Names.printableLines "a\r\n  ::stop-commands::t\n::error::x\n##[group]\nb::c")
+                "a\n  : :stop-commands::t\n: :error::x\n# #[group]\nb::c"
+                "lines"
+        }
+
         test "Unicode line and paragraph separators count as line breaks" {
             Expect.equal (Names.printable "a\u2028b\u2029c") "a?b?c" "printable"
         }

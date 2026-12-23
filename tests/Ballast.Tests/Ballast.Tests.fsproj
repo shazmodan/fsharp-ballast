@@ -7,13 +7,17 @@
   <ItemGroup>
     <Compile Include="Fixtures.fs" />
     <Compile Include="MetricsTests.fs" />
+    <Compile Include="CompareTests.fs" />
     <Compile Include="ExtractionTests.fs" />
     <Compile Include="ProjectLoaderTests.fs" />
     <Compile Include="ScopeIndexTests.fs" />
     <Compile Include="SymbolExtractorTests.fs" />
     <Compile Include="ClassifierTests.fs" />
     <Compile Include="CSharpExtractorTests.fs" />
+    <Compile Include="FactsTests.fs" />
     <Compile Include="CliTests.fs" />
+    <Compile Include="FactsFileTests.fs" />
+    <Compile Include="CompareCliTests.fs" />
     <Compile Include="HtmlReportTests.fs" />
     <Compile Include="NamesTests.fs" />
     <Compile Include="PublishTests.fs" />

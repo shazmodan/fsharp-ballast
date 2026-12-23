@@ -19,6 +19,16 @@ let private isGenerated (tree: SyntaxTree) =
 
     inObj || marked
 
+/// A file with code that was left out although a person may have written it. Output of a source generator is on no
+/// disk, and the files that the SDK writes to obj only have attributes and usings.
+let private isLeftOut (tree: SyntaxTree) =
+    let isCode (node: SyntaxNode) =
+        node :? BaseTypeDeclarationSyntax || node :? DelegateDeclarationSyntax || node :? GlobalStatementSyntax
+
+    isGenerated tree
+    && IO.File.Exists tree.FilePath
+    && tree.GetRoot().DescendantNodes() |> Seq.exists isCode
+
 /// Namespace and containing types by metadata name, or "global" when there are none, as FCS spells it.
 let private keyOf (symbol: INamedTypeSymbol) =
     let symbol = symbol.OriginalDefinition
@@ -106,7 +116,13 @@ let private isAttribute (symbol: INamedTypeSymbol) =
     Seq.unfold (fun (t: INamedTypeSymbol) -> if isNull t then None else Some(t, t.BaseType)) symbol.BaseType
     |> Seq.exists (fun t -> fullMetadataName t = "System.Attribute")
 
-/// Signals from the members a type declares itself. Members the compiler synthesises, such as a
+let private placeOf (location: Location) =
+    let span = location.GetLineSpan()
+
+    { File = span.Path
+      Line = span.StartLinePosition.Line + 1 }
+
+/// Signals, with their places, from the members a type declares itself. Members the compiler synthesises, such as a
 /// positional record's Deconstruct or a property's backing field, are left out. An attribute's
 /// settable properties are named arguments the runtime sets once, so they are not mutable state.
 let private memberSignals (symbol: INamedTypeSymbol) =
@@ -114,19 +130,21 @@ let private memberSignals (symbol: INamedTypeSymbol) =
 
     [ for item in symbol.GetMembers() do
           if not item.IsImplicitlyDeclared then
+              let place = placeOf item.Locations[0]
+
               match item with
               | :? IMethodSymbol as method when method.MethodKind = MethodKind.Ordinary ->
                   if method.ReturnsVoid then
-                      ReturnsUnit method.Name
+                      ReturnsUnit method.Name, place
 
                   if asyncTypes.Contains(fullMetadataName method.ReturnType) then
-                      ReturnsAsync method.Name
+                      ReturnsAsync method.Name, place
               | :? IPropertySymbol as property when
                   not attribute && not (isNull property.SetMethod) && not property.SetMethod.IsInitOnly
                   ->
-                  MutableState property.Name
+                  MutableState property.Name, place
               | :? IFieldSymbol as field when not attribute && not field.IsReadOnly && not field.IsConst ->
-                  MutableState field.Name
+                  MutableState field.Name, place
               | _ -> () ]
 
 /// The effectful framework API a symbol refers to, if any.
@@ -150,7 +168,7 @@ let private declare project projectPath (apiSignals: EffectSignal list) (symbol:
         if functional = Abstract && classic = Abstract then
             []
         else
-            memberSignals symbol @ apiSignals |> List.distinct
+            (memberSignals symbol |> List.map fst) @ apiSignals |> List.distinct
 
     { Key = keyOf symbol
       Project = project
@@ -165,6 +183,49 @@ let private declare project projectPath (apiSignals: EffectSignal list) (symbol:
       ClassicAbstraction = classic
       IsData = symbol.IsRecord || symbol.TypeKind = TypeKind.Enum
       EffectSignals = signals }
+
+/// The effects of a type. One that counts as abstract can have code too, such as a static method of an abstract class.
+/// There only calls count, because its signatures name types such as Stream, and none of its signs of effects, because
+/// those are what a port looks like.
+let private effectsOf (symbol: INamedTypeSymbol) (apiUses: (string * string * Place * bool) list) : Effect list =
+    let isConcrete = fst (abstractionsOf symbol) = Concrete
+
+    let effect (name, kind) place =
+        { Owner = keyOf symbol
+          Member = name
+          Kind = kind
+          Place = place }
+
+    let abstractMembers =
+        symbol.GetMembers() |> Seq.filter (fun m -> m.IsAbstract) |> Seq.map (fun m -> m.Name) |> set
+
+    [ for signal, place in memberSignals symbol do
+          let name, kind = EffectKind.ofSignal signal
+
+          if isConcrete || (EffectKind.isCertain kind && not (abstractMembers.Contains name)) then
+              effect (name, kind) place
+      for name, api, place, isCall in apiUses do
+          if (isConcrete || isCall) && not (EffectfulApis.staysInMemory api) then
+              effect (name, EffectKind.Api api) place ]
+
+/// The name of the member around a node, or "" for code outside of members, such as top-level statements.
+let private enclosingMember (model: SemanticModel) (node: SyntaxNode) : string =
+    let isMember (candidate: SyntaxNode) =
+        match candidate with
+        | :? VariableDeclaratorSyntax -> candidate.Parent.Parent :? BaseFieldDeclarationSyntax
+        | :? BaseTypeDeclarationSyntax
+        | :? DelegateDeclarationSyntax
+        | :? GlobalStatementSyntax
+        | :? BaseFieldDeclarationSyntax -> false
+        | :? MemberDeclarationSyntax -> true
+        | _ -> false
+
+    node.AncestorsAndSelf()
+    |> Seq.takeWhile (fun n -> not (n :? BaseTypeDeclarationSyntax))
+    |> Seq.tryFind isMember
+    |> Option.bind (fun found -> model.GetDeclaredSymbol found |> Option.ofObj)
+    |> Option.map (fun symbol -> symbol.Name)
+    |> Option.defaultValue ""
 
 /// The reference packs and FSharp.Core, which never count as dependencies.
 let private isFramework (compilation: Compilation) (symbol: INamedTypeSymbol) =
@@ -258,7 +319,8 @@ let private extractCompilation (projectFile: string, compilation: Compilation) =
     // Keyed by declaration key, so the parts of a partial type count once.
     let declared = Dictionary<DeclarationKey, INamedTypeSymbol>()
     let addDeclared (symbol: INamedTypeSymbol) = declared[keyOf symbol] <- symbol
-    let edges = ResizeArray<Edge>()
+    let dependencies = Dictionary<struct (DeclarationKey * DeclarationKey), Dependency>()
+    let apiUses = Dictionary<DeclarationKey, ResizeArray<string * string * Place * bool>>()
     let apiSignals = Dictionary<DeclarationKey, ResizeArray<EffectSignal>>()
 
     for tree in compilation.SyntaxTrees |> Seq.filter (isGenerated >> not) do
@@ -309,8 +371,10 @@ let private extractCompilation (projectFile: string, compilation: Compilation) =
 
                             if not (apiSignals.ContainsKey key) then
                                 apiSignals[key] <- ResizeArray()
+                                apiUses[key] <- ResizeArray()
 
                             apiSignals[key].Add(UsesEffectfulApi(source.Name, api))
+                            apiUses[key].Add(enclosingMember model node, api, placeOf (node.GetLocation()), not (symbol :? INamedTypeSymbol))
                         | None -> ()
 
                     let targets =
@@ -319,7 +383,15 @@ let private extractCompilation (projectFile: string, compilation: Compilation) =
                         @ implicitTargets model node
 
                     for target in targets |> List.filter (isFramework compilation >> not) do
-                        edges.Add { From = keyOf source; To = keyOf target }
+                        let from, target = keyOf source, keyOf target
+
+                        dependencies.TryAdd(
+                            struct (from, target),
+                            { Source = from
+                              Target = target
+                              Place = placeOf (node.GetLocation()) }
+                        )
+                        |> ignore
                 | None -> ()
 
     let apiSignalsOf (symbol: INamedTypeSymbol) =
@@ -327,12 +399,37 @@ let private extractCompilation (projectFile: string, compilation: Compilation) =
         | true, signals -> List.ofSeq signals
         | false, _ -> []
 
-    declared.Values |> Seq.map (fun symbol -> declare project projectPath (apiSignalsOf symbol) symbol) |> Seq.toList,
-    List.ofSeq edges
+    let apiUsesOf (symbol: INamedTypeSymbol) =
+        match apiUses.TryGetValue(keyOf symbol) with
+        | true, uses -> List.ofSeq uses
+        | false, _ -> []
 
-/// Takes each compilation with the path of its project file.
-let extract (compilations: (string * Compilation) list) : Extraction =
+    let symbols = List.ofSeq declared.Values
+    let dependencies = List.ofSeq dependencies.Values
+
+    let extraction =
+        { Declarations = symbols |> List.map (fun symbol -> declare project projectPath (apiSignalsOf symbol) symbol)
+          Edges = dependencies |> List.map (fun d -> { From = d.Source; To = d.Target }) }
+
+    extraction,
+    Located.distinct
+        { Places = symbols |> List.map (fun symbol -> keyOf symbol, placeOf symbol.Locations[0])
+          Effects = symbols |> List.collect (fun symbol -> effectsOf symbol (apiUsesOf symbol))
+          Dependencies = dependencies
+          Files =
+            compilation.SyntaxTrees
+            |> Seq.filter (isGenerated >> not)
+            |> Seq.map (fun tree -> tree.FilePath)
+            |> Seq.toList
+          Generated = compilation.SyntaxTrees |> Seq.filter isLeftOut |> Seq.map (fun tree -> tree.FilePath) |> Seq.toList }
+
+/// Takes each compilation with the path of its project file. Also says where everything was found.
+let extractLocated (compilations: (string * Compilation) list) : Extraction * Located =
     let extracted = compilations |> List.map extractCompilation
 
-    { Declarations = extracted |> List.collect fst
-      Edges = extracted |> List.collect snd |> List.distinct }
+    { Declarations = extracted |> List.collect (fun (extraction, _) -> extraction.Declarations)
+      Edges = extracted |> List.collect (fun (extraction, _) -> extraction.Edges) |> List.distinct },
+    extracted |> List.map snd |> Located.concat
+
+/// The same without the places.
+let extract (compilations: (string * Compilation) list) : Extraction = extractLocated compilations |> fst
