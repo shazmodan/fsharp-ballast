@@ -18,12 +18,7 @@ let private isAnalysedFile (path: string) = not (isInGeneratedFolder path)
 /// The files that the compiler gets. The project loader passes those that do not end with .fs in lower case, such as
 /// .FS and .fsx, on with the options.
 let private sourceFiles (project: FSharpProjectOptions) : string[] =
-    let isSource (option: string) =
-        not (option.StartsWith '-')
-        && [ ".fs"; ".fsx"; ".fsscript"; ".ml" ]
-           |> List.contains (Path.GetExtension(option).ToLowerInvariant())
-
-    Array.append project.SourceFiles (project.OtherOptions |> Array.filter isSource) |> Array.distinct
+    Array.append project.SourceFiles (project.OtherOptions |> Array.filter isSourceFile) |> Array.distinct
 
 let private keyOf (entity: FSharpEntity) =
     { Assembly = entity.Assembly.SimpleName
@@ -106,10 +101,14 @@ let private placeOf (range: range) = { File = range.FileName; Line = range.Start
 let private memberSignals (entity: FSharpEntity) =
     let attribute = entity.IsAttributeType
 
+    // The members of an abbreviation of a framework type are in no source file, so they have no place.
+    let placeOf (symbol: FSharpSymbol) =
+        symbol.DeclarationLocation |> Option.defaultValue entity.DeclarationLocation |> placeOf
+
     [ for value in entity.MembersFunctionsAndValues do
           if not value.IsCompilerGenerated && not value.IsConstructor then
               let name = value.DisplayName
-              let place = placeOf value.DeclarationLocation
+              let place = placeOf value
 
               if value.IsPropertySetterMethod
                  || value.IsMutable
@@ -132,7 +131,7 @@ let private memberSignals (entity: FSharpEntity) =
 
       for field in entity.FSharpFields do
           if field.IsMutable && not attribute then
-              MutableState field.Name, placeOf field.DeclarationLocation ]
+              MutableState field.Name, placeOf field ]
 
 /// The effectful framework API a symbol use refers to, if any.
 let private effectfulApiOf (symbol: FSharpSymbol) =
@@ -186,13 +185,16 @@ let private effectsOf (entity: FSharpEntity) (apiUses: (string * string * Place 
         |> Seq.map (fun value -> value.DisplayName)
         |> set
 
-    [ for signal, place in memberSignals entity do
+    // An abbreviation has no code of its own: its members are those of the other type.
+    let ownSignals = if entity.IsFSharpAbbreviation then [] else memberSignals entity
+
+    [ for signal, place in ownSignals do
           let name, kind = EffectKind.ofSignal signal
 
           if isConcrete || (EffectKind.isCertain kind && not (abstractMembers.Contains name)) then
               effect (name, kind) place
       for name, api, place, isCall in apiUses do
-          if isConcrete || isCall then
+          if (isConcrete || isCall) && not (EffectfulApis.staysInMemory api) then
               effect (name, EffectKind.Api api) place ]
 
 /// The .NET reference packs and FSharp.Core, which never count as dependencies.

@@ -47,4 +47,18 @@ namespace Fixture.Abstract
 
         public abstract int Value { get; set; }
     }
+
+    public static class Memory
+    {
+        public static string Text(string line)
+        {
+            using var writer = new StringWriter();
+            writer.WriteLine(line);
+            using var stream = new MemoryStream();
+            stream.WriteByte(1);
+            return writer.ToString();
+        }
+
+        public static bool IsMissing(System.Exception error) => error is FileNotFoundException;
+    }
 }

@@ -53,3 +53,20 @@ type Commands =
 
 module Startup =
     do File.Delete "startup"
+
+type Problem = string * string list
+
+type Table = System.Collections.Generic.Dictionary<string, int>
+
+module Memory =
+    let text (lines: string list) =
+        use writer = new StringWriter()
+
+        for line in lines do
+            writer.WriteLine line
+
+        use stream = new MemoryStream()
+        stream.WriteByte 1uy
+        writer.ToString()
+
+    let isMissing (error: exn) = error :? FileNotFoundException

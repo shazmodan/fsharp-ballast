@@ -145,6 +145,19 @@ let tests =
                 Expect.isEmpty (found quiet (quiet |> withDependencies [ uses 77 prices store ])) "a guess is not enough"
             }
 
+            test "is silent when the code that is called only has mutable state, such as a data class or a port" {
+                let order = concrete "Data" "Order"
+                let port = abstraction "Data" "Settings"
+
+                let before =
+                    start
+                    |> withDeclarations [ order; port ]
+                    |> withEffects [ effectAt 3 order "Id" EffectKind.MutableState; effectAt 4 port "Level" EffectKind.MutableState ]
+
+                let after = before |> withDependencies [ uses 77 prices order; uses 78 prices port ]
+                Expect.isEmpty (found before after) "using data is no side effect"
+            }
+
             test "is silent in the same component" {
                 let sibling = concrete "Store" "Paths"
                 let before = start |> withDeclarations [ sibling ]
@@ -223,6 +236,78 @@ let tests =
                 let fresh = concrete "Storage" "OrderStore"
                 let after = renamed store fresh start |> withEffects [ effectAt 20 fresh "save" file ]
                 Expect.equal (found start after) [ Rule.NewEffect, Warning, 20 ] "only what is new"
+            }
+
+            // Domain uses the store, and the store uses a record: both get new names in one change.
+            let order = concrete "Data" "Order"
+            let withOrder = start |> withDeclarations [ order ] |> withDependencies [ uses 12 store order ]
+
+            let bothRenamed =
+                withOrder |> renamed order (concrete "Data" "Purchase") |> renamed store (concrete "Store" "PurchaseStore")
+
+            test "code that is renamed together with what it depends on has no warning" {
+                Expect.isEmpty (found withOrder bothRenamed) "the content is the same, except for names that changed as well"
+            }
+
+            test "code that is renamed and gets another effect gives its callers a note" {
+                let after = bothRenamed |> withEffects [ effectAt 20 (concrete "Store" "PurchaseStore") "save" file ]
+
+                Expect.equal
+                    (found withOrder after)
+                    [ Rule.NewEffect, Warning, 20
+                      Rule.NewEffectfulDependency, Note, 6
+                      Rule.NewEffect, Note, 10 ]
+                    "only the added effect is certainly new"
+            }
+
+            test "a call to new code with effects is a warning, when the code that is gone had none or others" {
+                let old = concrete "Data" "Rates"
+                let fresh = concrete "Data" "RateFiles"
+                let common = start |> withDependencies [ uses 7 main domain ]
+
+                for effects in [ []; [ effectAt 3 old "get" (EffectKind.Api "System.Net.Http.HttpClient") ] ] do
+                    let before = common |> withDeclarations [ old ] |> withDependencies [ uses 70 domain old ] |> withEffects effects
+
+                    let after =
+                        common
+                        |> withDeclarations [ fresh ]
+                        |> withDependencies [ uses 70 domain fresh ]
+                        |> withEffects [ effectAt 90 fresh "read" file ]
+
+                    Expect.contains (found before after) (Rule.NewEffectfulDependency, Warning, 70) $"{effects}"
+            }
+
+            test "modules that cannot be told apart after a rename give no warning" {
+                // Two modules with the same content, of which only the first is used. By name they would cross.
+                let pair first second =
+                    let used, edge = concrete first "Files", concrete second "Files"
+
+                    facts
+                        [ main; used; edge ]
+                        [ effectAt 30 used "load" file; effectAt 40 edge "load" file ]
+                        [ uses 5 main used ]
+
+                let warnings = compare (pair "Domain" "Start") (pair "Zone" "App") |> List.filter (fun f -> f.Severity = Warning)
+                Expect.isEmpty warnings "it is not clear which became which"
+            }
+
+            test "code outside of members, in modules that cannot be told apart after a rename, gives no warning" {
+                let modules names =
+                    let modules = names |> List.map (fun (ns, name) -> concrete ns name)
+
+                    facts
+                        (main :: modules)
+                        (modules |> List.mapi (fun n m -> effectAt (30 + n) m "" file))
+                        (modules |> List.map (uses 5 main))
+
+                let before = modules [ "Domain", "Start"; "Store", "Setup" ]
+                let after = modules [ "Core", "Begin"; "Data", "Init" ]
+                Expect.equal (found before after |> List.map (fun (rule, severity, _) -> rule, severity) |> List.distinct) [ Rule.NewEffect, Note ] "notes only"
+            }
+
+            test "new code outside of members is a warning, when nothing with the same effect is gone" {
+                let after = start |> withEffects [ effectAt 30 domain "" file ]
+                Expect.equal (found start after) [ Rule.NewEffect, Warning, 30 ] "new"
             }
 
             test "a renamed function is a note" {

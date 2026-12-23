@@ -58,14 +58,21 @@ type private Side(facts: Facts) =
     /// Whether others depend on its component. Only there does an effect spread to other code.
     member side.IsDependedOn key = side.Dependents key > 0
 
-/// What makes a declaration recognisable under another name: its effects, and the names of what it depends on.
-let private contentOf (facts: Facts) =
+/// What makes a declaration recognisable under another name: its effects, and the names of what it depends on. Names
+/// that are only on one side may be renamed as well, so of those only the number counts.
+let private contentOf (isOnBothSides: DeclarationKey -> bool) (facts: Facts) =
     let effects = facts.Effects |> List.groupBy (fun e -> e.Owner) |> Map.ofList
     let dependencies = facts.Dependencies |> List.groupBy (fun d -> d.Source) |> Map.ofList
 
     fun key ->
         effects |> Map.tryFind key |> Option.defaultValue [] |> List.map (fun e -> e.Member, e.Kind) |> set,
-        dependencies |> Map.tryFind key |> Option.defaultValue [] |> List.map (fun d -> d.Target.Name) |> set
+        dependencies
+        |> Map.tryFind key
+        |> Option.defaultValue []
+        |> List.map (fun d -> d.Target)
+        |> List.distinct
+        |> List.map (fun target -> if isOnBothSides target then target.Name else "")
+        |> List.sort
 
 /// The new keys of declarations that were renamed or moved. Those with the same name elsewhere come first, then
 /// those with the same content. When several fit, and it is not clear which became which, none is matched.
@@ -80,7 +87,7 @@ let private renames (before: Side) (after: Side) : Map<DeclarationKey, Declarati
         |> List.groupBy identityBefore
         |> List.collect (fun (identity, olds) ->
             match identity, Map.tryFind identity added with
-            | Some _, Some news when List.length news = List.length olds -> List.zip (List.sort olds) (List.sort news)
+            | Some _, Some [ fresh ] when List.length olds = 1 -> [ List.head olds, fresh ]
             | _ -> [])
 
     let removed = before |> keysNotIn after
@@ -94,12 +101,15 @@ let private renames (before: Side) (after: Side) : Map<DeclarationKey, Declarati
         pair (unique removed) (unique added) removed added
 
     let byContent =
+        // What was not analysed is on neither side, and keeps its name.
+        let isOnBothSides key = before.Has key = after.Has key
+
         let content facts =
-            let contentOf = contentOf facts
+            let contentOf = contentOf isOnBothSides facts
 
             fun key ->
                 let effects, dependencies = contentOf key
-                if Set.isEmpty effects && Set.isEmpty dependencies then None else Some(effects, dependencies)
+                if Set.isEmpty effects && dependencies |> List.forall (fun name -> name = "") then None else Some(effects, dependencies)
 
         let matchedOld = byName |> List.map fst |> set
         let matchedNew = byName |> List.map snd |> set
@@ -192,7 +202,13 @@ let compare (before: Facts) (after: Facts) : Finding list =
         let mayHaveMoved =
             excused
                 [ fun g e -> g.Kind = e.Kind && now g.Owner = e.Owner
-                  fun g e -> g.Kind = e.Kind && g.Member <> "" && g.Member = e.Member ]
+                  fun g e -> g.Kind = e.Kind && g.Member <> "" && g.Member = e.Member
+                  // Code outside of members has no name to go by, only that one owner is gone and the other is new.
+                  fun g e ->
+                      g.Kind = e.Kind
+                      && g.Member = e.Member
+                      && not (after.Has g.Owner)
+                      && not (before.Has e.Owner) ]
                 gone
                 fresh
 
@@ -204,8 +220,19 @@ let compare (before: Facts) (after: Facts) : Finding list =
                   $"{name} {describeEffect e.Kind}, and {others e.Owner} on its component. Move the side effect to the code that calls it, at the edge of the program, and pass the result in as a value." ]
 
     let dependencies =
-        let effectful =
-            after.Facts.Effects |> List.filter (fun e -> EffectKind.isCertain e.Kind) |> List.map (fun e -> e.Owner) |> set
+        // Not mutable state: every class with a settable property has that, and using data is no side effect.
+        let apisOf (facts: Facts) =
+            let apis =
+                facts.Effects
+                |> List.filter (fun e -> e.Kind.IsApi)
+                |> List.groupBy (fun e -> e.Owner)
+                |> List.map (fun (owner, effects) -> owner, effects |> List.map (fun e -> e.Kind) |> set)
+                |> Map.ofList
+
+            fun key -> apis |> Map.tryFind key |> Option.defaultValue Set.empty
+
+        let apisBefore = apisOf before.Facts
+        let apisAfter = apisOf after.Facts
 
         let identity (d: Dependency) = d.Source, d.Target
         let identityNow (d: Dependency) = now d.Source, now d.Target
@@ -221,12 +248,24 @@ let compare (before: Facts) (after: Facts) : Finding list =
             after.Facts.Dependencies
             |> List.distinctBy identity
             |> List.filter (fun d ->
-                effectful.Contains d.Target
+                not (Set.isEmpty (apisAfter d.Target))
                 && after.ComponentOf d.Source <> after.ComponentOf d.Target
                 && after.IsDependedOn d.Source
                 && not (old.Contains(identity d)))
 
-        let mayHaveMoved = excused [ fun g d -> now g.Target = d.Target ] gone fresh
+        // The target may be the one that is gone, with a new name and other changes.
+        let mayBeRenamed (g: Dependency) (d: Dependency) =
+            not (after.Has g.Target)
+            && not (before.Has d.Target)
+            && not (Set.isEmpty (Set.intersect (apisBefore g.Target) (apisAfter d.Target)))
+
+        let mayHaveMoved =
+            excused
+                [ fun g d -> now g.Target = d.Target
+                  fun g d -> now g.Source = d.Source && mayBeRenamed g d
+                  mayBeRenamed ]
+                gone
+                fresh
 
         [ for d in fresh do
               let severity = if mayHaveMoved.Contains d then Note else Warning

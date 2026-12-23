@@ -56,16 +56,36 @@ let private restore (path: string) =
     dotnet.WaitForExit()
     dotnet.ExitCode, output.Result + errors.Result
 
-/// Ionide only knows .fs in lower case as a source file. It leaves others, such as .FS and .fsx, in the options as the
-/// project names them, and the compiler would look for them in the current folder, where another file can have that
-/// name. MSBuild takes them from the folder of the project.
+/// Whether a compiler option is an F# source file, whatever the case of its extension.
+let isSourceFile (option: string) =
+    not (option.StartsWith '-')
+    && [ ".fs"; ".fsx"; ".fsscript"; ".ml" ]
+       |> List.contains (Path.GetExtension(option).ToLowerInvariant())
+
+/// Compiler options with full paths for source files, references and folders of references. Ionide only knows .fs in
+/// lower case as a source file. It leaves others, such as .FS and .fsx, in the options as the project names them, and
+/// the compiler would look for them in the current folder, where another file can have that name. MSBuild takes them
+/// from the folder of the project. A reference that is not there is one that the compiler finds in the framework.
+let fromProjectFolder (folder: string) (options: string list) : string list =
+    let full (path: string) = Path.GetFullPath(path, folder)
+
+    let prefixes = [ "-r:"; "--reference:"; "-I:"; "--lib:" ]
+
+    options
+    |> List.map (fun option ->
+        match prefixes |> List.tryFind option.StartsWith with
+        | _ when isSourceFile option -> full option
+        | Some prefix ->
+            let paths =
+                option.Substring(prefix.Length).Split ','
+                |> Array.map (fun path -> if Path.Exists(full path) then full path else path)
+
+            prefix + String.concat "," paths
+        | None -> option)
+
 let private withFullSourcePaths (project: ProjectOptions) : ProjectOptions =
     let folder = Path.GetDirectoryName(Path.GetFullPath project.ProjectFileName)
-
-    let full (option: string) =
-        if option.StartsWith '-' then option else Path.GetFullPath(option, folder)
-
-    { project with OtherOptions = project.OtherOptions |> List.map full }
+    { project with OtherOptions = project.OtherOptions |> fromProjectFolder folder }
 
 let load (options: LoadOptions) (path: string) : Result<LoadedSolution, AnalysisError> =
     let fullPath = Path.GetFullPath path

@@ -99,6 +99,30 @@ let tests =
             }
         ]
 
+        testList "code that only works in memory has no effect" [
+            for language, facts in [ "F#", fsharp; "C#", csharp ] do
+                test language { Expect.isEmpty (effectsOf "Memory" facts.Value) "nothing leaves the process" }
+        ]
+
+        test "an F# abbreviation of a framework type is a declaration without effects of its own" {
+            for name in [ "Problem"; "Table" ] do
+                Expect.exists fsharp.Value.Declarations (fun d -> d.Key.Name = name) name
+                Expect.isEmpty (effectsOf name fsharp.Value) "its members are not in this code, and have no place"
+        }
+
+        test "sources and references of a project are found from its folder, and other options stay as they are" {
+            withFixture "FSharpFacts" (fun directory ->
+                File.WriteAllText(Path.Combine(directory, "Own.dll"), "")
+                let full name = Path.Combine(directory, name)
+
+                Expect.equal
+                    (ProjectLoader.fromProjectFolder
+                        directory
+                        [ "Upper.FS"; "-r:Own.dll"; "--reference:Own.dll"; "-r:System.Xml.dll"; "/warnon:3390"; "--define:X"; "@more.rsp"; "--lib:." ])
+                    [ full "Upper.FS"; "-r:" + full "Own.dll"; "--reference:" + full "Own.dll"; "-r:System.Xml.dll"; "/warnon:3390"; "--define:X"; "@more.rsp"; "--lib:" + Path.GetFullPath(".", directory) ]
+                    "options")
+        }
+
         testList "code cannot leave the comparison without a word" [
             test "an F# file in obj" {
                 withFixture "FSharpFacts" (fun directory ->
@@ -160,6 +184,8 @@ let tests =
                         let facts = Expect.wantOk (Pipeline.facts options project) "facts"
                         Expect.contains (effectsOf "Upper" facts |> List.map (fun (name, kind, _) -> name, kind)) ("wipe", file) "the real one"
                         Expect.contains facts.Files name "its path"
+                        let report, _ = Expect.wantOk (Pipeline.extract options project) "report"
+                        Expect.exists report.Declarations (fun d -> d.Key.Name = "Upper") "reports count it too"
                     finally
                         File.Delete decoy)
             }

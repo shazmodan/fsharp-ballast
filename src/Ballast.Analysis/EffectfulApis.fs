@@ -55,3 +55,33 @@ let classify (namespaceName: string) (typeName: string) (memberName: string opti
         Some fullType
     else
         None
+
+/// Types that the metrics count as effectful because of their namespace, although they do nothing outside of the
+/// process by themselves. A stream or a writer only passes on what other code opened, and opening it is the effect.
+let private inMemory =
+    set
+        [ "System.IO.Stream"
+          "System.IO.MemoryStream"
+          "System.IO.TextReader"
+          "System.IO.TextWriter"
+          "System.IO.StringReader"
+          "System.IO.StringWriter"
+          "System.IO.IOException"
+          "System.IO.FileNotFoundException"
+          "System.IO.DirectoryNotFoundException"
+          "System.IO.PathTooLongException"
+          "System.IO.EndOfStreamException"
+          "System.IO.InvalidDataException"
+          "System.IO.FileMode"
+          "System.IO.FileAccess"
+          "System.IO.FileShare"
+          "System.IO.FileAttributes"
+          "System.IO.SearchOption"
+          "System.IO.SeekOrigin"
+          "System.Net.HttpStatusCode"
+          "System.Net.IPAddress"
+          "System.Net.IPEndPoint"
+          "System.Net.WebUtility" ]
+
+/// Whether an API that classify finds has no effect to report at a line. The metrics still count it.
+let staysInMemory (api: string) = inMemory.Contains api

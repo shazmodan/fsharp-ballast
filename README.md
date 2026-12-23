@@ -718,6 +718,8 @@ A declaration depends on another when its code names it, or uses one of its memb
 
 In C#, a type depends on whatever its code names or uses, including base types, attributes, `typeof`, `nameof`, extension methods and the inferred types of `var` and lambda parameters. Members the compiler calls without the code naming them count too: implicit conversions, operators, `foreach` enumerators, `await` awaiters, collection-initializer `Add` methods and `Deconstruct`. `using` directives and documentation comments create no dependency, and generated code is left out.
 
+In F#, every source file of the project is analysed, also when its extension is not `.fs` in lower case, such as `.FS` or `.fsx`.
+
 Dependencies on the .NET libraries and FSharp.Core never count. Dependencies on NuGet packages count only with `--include-external`.
 
 In a mixed solution, F# and C# projects can reference each other in either direction. Nothing is built in your project folders, and dependencies across the language boundary count like any other. When a C# project references an F# project, the F# project is compiled to a temporary file that is deleted afterwards. A use of a union case from C# counts as a use of the union.

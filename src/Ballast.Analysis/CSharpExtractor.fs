@@ -205,7 +205,7 @@ let private effectsOf (symbol: INamedTypeSymbol) (apiUses: (string * string * Pl
           if isConcrete || (EffectKind.isCertain kind && not (abstractMembers.Contains name)) then
               effect (name, kind) place
       for name, api, place, isCall in apiUses do
-          if isConcrete || isCall then
+          if (isConcrete || isCall) && not (EffectfulApis.staysInMemory api) then
               effect (name, EffectKind.Api api) place ]
 
 /// The name of the member around a node, or "" for code outside of members, such as top-level statements.
