@@ -7,6 +7,7 @@ type ReportFormat =
     | Json
     | Csv
     | Html
+    | Sarif
 
 type LevelOption =
     | Project
@@ -45,6 +46,9 @@ type Arguments =
     | Fail_On_Zone of zone: ZoneOption
     | Min_Score of score: int
     | No_Recommendations
+    | [<CustomCommandLine("--facts")>] Write_Facts of file: string
+    | [<CustomCommandLine("--compare")>] Compare_With of file: string
+    | Fail_On_Warning
     | Ado_Url of url: string
     | [<CustomCommandLine("--filter")>] Repo_Filter of file: string
     | Publish_Url of template: string
@@ -59,7 +63,7 @@ type Arguments =
             | Path _ -> "the .fsproj, .csproj, .sln or .slnx file to analyse."
             | Level _ -> "what counts as a component: project, namespace or module (default: namespace)."
             | Profile _ -> "what counts as abstract: functional or classic (default: functional)."
-            | Format _ -> "report format: table, json, csv or html (default: table)."
+            | Format _ -> "report format: table, json, csv or html (default: table). With --compare: table, json or sarif."
             | Output _ -> "write the report to this file instead of the console; with --ado-url, the run's combined JSON document."
             | Include_Tests -> "include test projects, which are left out by default."
             | Include_External -> "count dependencies on NuGet packages as coupling."
@@ -74,6 +78,11 @@ type Arguments =
             | Fail_On_Zone _ -> "exit with code 1 if any component is in this zone: pain or uselessness. Repeatable."
             | Min_Score _ -> "exit with code 1 if the balance score is below this, 0 to 100."
             | No_Recommendations -> "leave the recommendations out of the report: the section in table and html, the advice column in csv and the recommendations object in json."
+            | Write_Facts _ ->
+                "instead of a report, write the declarations, effects and dependencies to this file, for a later --compare."
+            | Compare_With _ ->
+                "instead of a report, show what got worse since this file, which --facts wrote for the code before the change."
+            | Fail_On_Warning -> "with --compare, exit with code 1 if there is a warning."
             | Ado_Url _ ->
                 "Azure DevOps mode: analyse every solution in the repositories under this collection or project URL instead of a path."
             | Repo_Filter _ ->

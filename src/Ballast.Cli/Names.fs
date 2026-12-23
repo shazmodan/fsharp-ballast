@@ -53,6 +53,20 @@ let printable (text: string) =
 
     text
 
+/// Text of one or more lines made safe for a build log. As printable, and no line starts with "::", which GitHub
+/// Actions reads as a command.
+let printableLines (text: string) =
+    text.ReplaceLineEndings("\n").Split '\n'
+    |> Array.map (fun line ->
+        let line = printable line
+        let start = line.TrimStart()
+
+        if start.StartsWith "::" then
+            line.Substring(0, line.Length - start.Length) + ": :" + start.Substring 2
+        else
+            line)
+    |> String.concat "\n"
+
 let hasWildcards (pattern: string) = pattern.Contains '*' || pattern.Contains '?'
 
 /// Text with every unpaired surrogate replaced by U+FFFD, so that it can be written as UTF-8 and JSON.

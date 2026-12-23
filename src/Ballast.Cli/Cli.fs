@@ -30,6 +30,8 @@ let private render format withRecommendations report =
     | Json -> Reports.json withRecommendations report
     | Csv -> Reports.csv withRecommendations report
     | Html -> HtmlReport.html withRecommendations report
+    // executeSingle refuses it before anything is analysed.
+    | Sarif -> invalidOp "SARIF is only for --compare."
 
 let private levelOf option =
     match option with
@@ -167,18 +169,139 @@ let private batchOnlyOptions (arguments: ParseResults<Arguments>) =
       arguments.Contains Repo_Filter, "--filter" ]
     |> List.tryPick (fun (given, name) -> if given then Some name else None)
 
+/// The options of a report, which mean nothing for --facts and --compare. They are refused rather than ignored,
+/// so that nobody takes a gate for active that is not.
+let private reportOnlyOptions (arguments: ParseResults<Arguments>) =
+    [ arguments.Contains Profile, "--profile"
+      arguments.Contains Include_External, "--include-external"
+      arguments.Contains Distance_Threshold, "--distance-threshold"
+      arguments.Contains Max_Distance, "--max-distance"
+      arguments.Contains Effect_Threshold, "--effect-threshold"
+      arguments.Contains Fail_On_Zone, "--fail-on-zone"
+      arguments.Contains Min_Score, "--min-score"
+      arguments.Contains No_Recommendations, "--no-recommendations" ]
+    |> List.tryPick (fun (given, name) -> if given then Some name else None)
+
+/// Whether --format, --output and --fail-on-warning fit the rest.
+let private checkComparison (arguments: ParseResults<Arguments>) : Result<unit, string> =
+    let format = arguments.TryGetResult Format
+
+    match arguments.Contains Write_Facts, arguments.Contains Compare_With with
+    | false, false when arguments.Contains Fail_On_Warning -> Error "ERROR: --fail-on-warning can only be used with --compare."
+    | false, false when format = Some Sarif -> Error "ERROR: --format sarif can only be used with --compare."
+    | false, false -> Ok()
+    | _, compares ->
+        match reportOnlyOptions arguments with
+        | Some name -> Error $"ERROR: {name} cannot be used with --facts or --compare."
+        | None when compares && (format = Some Csv || format = Some Html) ->
+            Error "ERROR: --format must be table, json or sarif with --compare."
+        | None when not compares && format.IsSome -> Error "ERROR: --format cannot be used with --facts alone; the file is always JSON."
+        | None when not compares && arguments.Contains Output ->
+            Error "ERROR: --output cannot be used with --facts alone, which names its own file."
+        | None when not compares && arguments.Contains Fail_On_Warning ->
+            Error "ERROR: --fail-on-warning can only be used with --compare."
+        | None -> Ok()
+
+let private tryFile (action: unit -> 'value) (describe: string -> string) : Result<'value, string> =
+    try
+        Ok(action ())
+    with
+    | :? IOException
+    | :? UnauthorizedAccessException
+    | :? ArgumentException
+    | :? NotSupportedException as problem -> Error(describe problem.Message)
+
+/// The facts in a file, if they were made with the same settings.
+let private readFacts (current: FactsFile.Settings) (file: string) : Result<Facts, string> =
+    tryFile (fun () -> File.ReadAllText file) (fun reason -> $"ERROR: could not read {file}: {reason}")
+    |> Result.bind (fun text ->
+        FactsFile.read text |> Result.mapError (fun reason -> $"ERROR: {file} cannot be used with --compare: {reason}."))
+    |> Result.bind (fun (settings, facts) ->
+        let differs =
+            [ settings.Level <> current.Level, "--level"
+              settings.IncludeTests <> current.IncludeTests, "--include-tests"
+              settings.Configuration <> current.Configuration, "--configuration"
+              settings.Framework <> current.Framework, "--framework" ]
+            |> List.tryPick (fun (differs, name) -> if differs then Some name else None)
+
+        match differs with
+        | Some name -> Error $"ERROR: {file} was made with another {name}, so it cannot be compared."
+        | None -> Ok facts)
+
+/// Runs --facts, --compare or both.
+let private executeComparison (arguments: ParseResults<Arguments>) (settings: Settings) (path: string) (stdout: TextWriter) (stderr: TextWriter) =
+    let current: FactsFile.Settings =
+        { Level = settings.LevelName
+          IncludeTests = settings.Options.Load.IncludeTests
+          Configuration = settings.Options.Load.Configuration
+          Framework = settings.Options.Load.Framework }
+
+    let write (file: string) (text: string) =
+        tryFile (fun () -> File.WriteAllText(file, text)) (fun reason -> $"ERROR: could not write {file}: {reason}")
+
+    let report (before: Facts) (after: Facts) =
+        let isShown (finding: Compare.Finding) =
+            not (settings.Excluded |> List.exists (fun glob -> Names.globMatches glob finding.Component))
+
+        let findings = Compare.compare before after |> List.filter isShown
+
+        let text =
+            match arguments.TryGetResult Format with
+            | Some Json -> Findings.json findings
+            | Some Sarif -> Findings.sarif findings
+            | _ -> Findings.text findings
+
+        match arguments.TryGetResult Output with
+        | Some file ->
+            write file text |> Result.map (fun () -> stdout.WriteLine $"Findings written to {Path.GetFullPath file}")
+        | None -> Ok(stdout.Write text)
+        |> Result.map (fun () -> Findings.warnings findings)
+
+    // The facts are read first, so that a bad file is known before the analysis, which takes long.
+    let result =
+        match arguments.TryGetResult Compare_With with
+        | Some file -> readFacts current file |> Result.map Some
+        | None -> Ok None
+        |> Result.bind (fun before ->
+            Pipeline.facts settings.Options path
+            |> Result.mapError describe
+            |> Result.bind (fun after ->
+                match arguments.TryGetResult Write_Facts with
+                | Some file ->
+                    write file (FactsFile.write current after)
+                    |> Result.map (fun () ->
+                        // With --compare, the output is the findings only.
+                        if before.IsNone then
+                            stdout.WriteLine $"Facts written to {Path.GetFullPath file}")
+                | None -> Ok()
+                |> Result.bind (fun () ->
+                    match before with
+                    | Some before -> report before after
+                    | None -> Ok 0)))
+
+    match result with
+    | Error message ->
+        stderr.WriteLine(Names.printableLines message)
+        2
+    | Ok warnings when warnings > 0 && arguments.Contains Fail_On_Warning ->
+        stderr.WriteLine $"--fail-on-warning: the change has warnings ({warnings})."
+        1
+    | Ok _ -> 0
+
 let private executeSingle (arguments: ParseResults<Arguments>) (path: string) (stdout: TextWriter) (stderr: TextWriter) =
-    match batchOnlyOptions arguments, settingsOf arguments with
+    match batchOnlyOptions arguments, checkComparison arguments |> Result.bind (fun () -> settingsOf arguments) with
     | Some name, _ ->
         stderr.WriteLine $"ERROR: {name} can only be used with --ado-url."
         2
     | None, Error message ->
         stderr.WriteLine message
         2
+    | None, Ok settings when arguments.Contains Write_Facts || arguments.Contains Compare_With ->
+        executeComparison arguments settings path stdout stderr
     | None, Ok settings ->
         match analyse settings path with
         | Error message ->
-            stderr.WriteLine message
+            stderr.WriteLine(Names.printableLines message)
             2
         | Ok report ->
             let text =
@@ -250,6 +373,8 @@ let private executeBatch (arguments: ParseResults<Arguments>) (adoUrl: string) (
     let checks =
         if arguments.Contains Format then
             Error "ERROR: --format cannot be used with --ado-url; the run's document is always JSON."
+        elif arguments.Contains Write_Facts || arguments.Contains Compare_With || arguments.Contains Fail_On_Warning then
+            Error "ERROR: --facts, --compare and --fail-on-warning cannot be used with --ado-url."
         elif output.IsNone && publishUrl.IsNone then
             Error "ERROR: --ado-url needs --output, --publish-url or both."
         elif

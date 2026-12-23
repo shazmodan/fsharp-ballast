@@ -59,7 +59,7 @@ After the summary, the table lists recommendations: general guidance on moving t
 | --- | --- |
 | `--level project\|namespace\|module` | What counts as a component. Default: `namespace` |
 | `--profile functional\|classic` | What counts as abstract. Default: `functional` |
-| `--format table\|json\|csv\|html` | Report format. Default: `table` |
+| `--format table\|json\|csv\|html` | Report format. Default: `table`. With `--compare`: `table`, `json` or `sarif` |
 | `--output <file>` | Write the report to a file instead of the console |
 | `--include-tests` | Include test projects, which are left out by default |
 | `--include-external` | Count dependencies on NuGet packages as coupling |
@@ -73,10 +73,44 @@ After the summary, the table lists recommendations: general guidance on moving t
 | `--fail-on-zone pain\|uselessness` | Exit with code 1 if any component is in this zone. Repeatable |
 | `--min-score <0..100>` | Exit with code 1 if the [balance score](#balance-score) is below this. A report with no score, because no component has a defined distance, passes |
 | `--no-recommendations` | Leave the recommendations out of the report: the section in `table` and `html`, the `advice` column in `csv` and the `recommendations` object in `json` |
+| `--facts <file>` | Write what a later `--compare` needs to this file, instead of a report |
+| `--compare <file>` | Show what got worse since the facts in this file, instead of a report. See [Comparing a change with its base](#comparing-a-change-with-its-base) |
+| `--fail-on-warning` | With `--compare`, exit with code 1 if there is a warning |
 
 Test projects are recognised by the MSBuild `IsTestProject` property, which `Microsoft.NET.Test.Sdk` sets. A test project without it is analysed unless you exclude it. `--exclude` only hides components from the report: their dependencies still count in other components' numbers.
 
 The HTML report is a single self-contained page with a plot of every component against the main sequence, recommendations for each component beyond the distance threshold, and the full table. It works offline and in light or dark mode.
+
+## Comparing a change with its base
+
+The metrics describe a whole code base. To see what one change made worse, also in code that was not good before, write the facts of the code before the change and compare with them:
+
+```
+git worktree add ../base main
+fsharp-ballast ../base/MySolution.slnx --facts base.json
+fsharp-ballast MySolution.slnx --compare base.json
+```
+
+```
+src/Store/Files.fs(14): warning BAL001: Shop.Store.Files.save uses System.IO.File, and 2 other components depend on its component. Move the side effect to the code that calls it, at the edge of the program, and pass the result in as a value.
+
+1 warning, 0 notes
+```
+
+| Rule | Reports |
+| --- | --- |
+| BAL001 | A new side effect in a component that others depend on: a warning for an [effectful API](#what-counts-as-effectful) or mutable state, a note for a sign of one, such as a function that returns `unit` |
+| BAL002 | A new dependency on code with side effects in another component, from a component that others depend on. It is reported at the caller |
+| BAL003 | A new abstraction that nothing uses. Always a note |
+| BAL004 | Code that is not analysed because it says that it is generated, is in an `obj` folder or calls itself a test project. A warning, except for a new test project that no analysed code depends on, which is a note |
+
+- What was there before is never reported, however bad it is. Neither is code that only moved to another line, or that was renamed with the same content.
+- Code in a component that nothing depends on is the edge of the program, where side effects belong, so BAL001 and BAL002 leave it alone.
+- The comparison does not use the metrics, so adding an interface or a few pure types does not make a finding go away.
+- Both runs need the same `--level`, `--include-tests`, `--configuration` and `--framework`. `--exclude` leaves out the findings of a component.
+- The exit code is 0 with findings too, unless you give `--fail-on-warning`. Files are relative to the folder of the analysed solution or project.
+
+[ADR 0003](https://github.com/shazmodan/fsharp-ballast/blob/main/docs/adr/0003-compare-with-base.md) has the reasons.
 
 ## Building from source
 

@@ -24,6 +24,8 @@
     <Compile Include="Names.fs" />
     <Compile Include="Reports.fs" />
     <Compile Include="HtmlReport.fs" />
+    <Compile Include="FactsFile.fs" />
+    <Compile Include="Findings.fs" />
     <Compile Include="Publish.fs" />
     <Compile Include="AzureDevOps.fs" />
     <Compile Include="Filter.fs" />

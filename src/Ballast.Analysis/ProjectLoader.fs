@@ -30,6 +30,8 @@ type AnalysisError =
 type LoadedSolution =
     { Projects: FSharpProjectOptions list
       CSharpProjects: string list
+      /// The projects of the solution that are left out because they call themselves test projects.
+      TestProjects: string list
       /// MSBuild global properties from the options, such as Configuration, for loading C# projects the same way.
       Properties: (string * string) list
       /// F# projects left out of the analysis, such as test projects, that a C# project may still reference.
@@ -53,6 +55,17 @@ let private restore (path: string) =
     let errors = dotnet.StandardError.ReadToEndAsync()
     dotnet.WaitForExit()
     dotnet.ExitCode, output.Result + errors.Result
+
+/// Ionide only knows .fs in lower case as a source file. It leaves others, such as .FS and .fsx, in the options as the
+/// project names them, and the compiler would look for them in the current folder, where another file can have that
+/// name. MSBuild takes them from the folder of the project.
+let private withFullSourcePaths (project: ProjectOptions) : ProjectOptions =
+    let folder = Path.GetDirectoryName(Path.GetFullPath project.ProjectFileName)
+
+    let full (option: string) =
+        if option.StartsWith '-' then option else Path.GetFullPath(option, folder)
+
+    { project with OtherOptions = project.OtherOptions |> List.map full }
 
 let load (options: LoadOptions) (path: string) : Result<LoadedSolution, AnalysisError> =
     let fullPath = Path.GetFullPath path
@@ -88,6 +101,7 @@ let load (options: LoadOptions) (path: string) : Result<LoadedSolution, Analysis
             else
                 loader.LoadSln fullPath
             |> Seq.filter (fun p -> isProjectFile p.ProjectFileName)
+            |> Seq.map (fun p -> if p.ProjectFileName.EndsWith ".fsproj" then withFullSourcePaths p else p)
             |> Seq.toList
 
         let loaded = everything |> List.filter (fun p -> options.IncludeTests || not p.ProjectSdkInfo.IsTestProject)
@@ -117,6 +131,10 @@ let load (options: LoadOptions) (path: string) : Result<LoadedSolution, Analysis
             Ok
                 { Projects = projects
                   CSharpProjects = csharp |> List.map (fun p -> p.ProjectFileName)
+                  TestProjects =
+                    everything
+                    |> List.filter (fun p -> not (List.contains p loaded))
+                    |> List.map (fun p -> p.ProjectFileName)
                   Properties = globalProperties
                   UnanalysedFSharp = unanalysed
                   AssemblyPaths = byProject (fun p -> p.TargetPath :: Option.toList p.TargetRefPath)
@@ -230,6 +248,15 @@ let private allReferences (solution: LoadedSolution) (project: string) =
         |> List.fold (fun (seen: Set<string>) next -> if seen.Contains next then seen else visit (seen.Add next) next) seen
 
     visit Set.empty project
+
+/// Whether an analysed project references a project, directly or through others.
+let referencedByAnalysed (solution: LoadedSolution) : string -> bool =
+    let references =
+        (solution.Projects |> List.map (fun p -> p.ProjectFileName)) @ solution.CSharpProjects
+        |> List.map (allReferences solution)
+        |> Set.unionMany
+
+    fun project -> references.Contains(pathKey project)
 
 /// Projects ordered so that each comes after the ones it references, and otherwise as given.
 let private inDependencyOrder (solution: LoadedSolution) (projects: string list) =

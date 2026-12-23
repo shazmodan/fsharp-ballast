@@ -25,7 +25,8 @@ type Summary =
       /// See balanceScore.
       BalanceScore: int option }
 
-let private componentName level (declaration: Declaration) =
+/// The component a declaration is in at a level.
+let componentName level (declaration: Declaration) =
     match level with
     | Level.Project -> declaration.Project
     | Level.Namespace -> declaration.Project + "::" + declaration.NamespacePath

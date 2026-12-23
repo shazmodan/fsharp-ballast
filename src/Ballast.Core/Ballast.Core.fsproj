@@ -2,5 +2,7 @@
   <ItemGroup>
     <Compile Include="Model.fs" />
     <Compile Include="Metrics.fs" />
+    <Compile Include="Facts.fs" />
+    <Compile Include="Compare.fs" />
   </ItemGroup>
 </Project>
